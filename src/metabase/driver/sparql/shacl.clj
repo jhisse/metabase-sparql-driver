@@ -21,6 +21,7 @@
   (:require [clj-http.client :as http]
             [clojure.string :as str]
             [metabase.driver.sparql.uri :as uri]
+            [metabase.types.core]
             [metabase.util.log :as log])
   (:import (java.io ByteArrayOutputStream InputStream StringReader)
            (java.net Inet4Address InetAddress URL UnknownHostException)
@@ -303,17 +304,23 @@
 
 (defn- coerce-semantic-type
   "Return the semantic-type keyword named by the literal or IRI `t`:
-   `\"type/URL\"` and `\":type/URL\"` both give `:type/URL`, and any other
-   non-blank value is keywordized as-is. nil when `t` is nil, blank or a
-   blank node."
-  [t]
+   `\"type/URL\"` and `\":type/URL\"` both give `:type/URL`. nil when `t` is
+   nil, blank or a blank node. Also nil, with a warning naming `property-iri`,
+   when the keyword is not a Metabase semantic or relation type: Metabase
+   rejects such a type when it saves the fields, which can leave the table
+   without columns."
+  [t property-iri]
   (when t
     (let [s (when (or (literal? t) (iri? t)) (:value t))]
       (when-not (str/blank? s)
-        (cond
-          (str/starts-with? s "type/") (keyword s)
-          (str/starts-with? s ":")     (keyword (subs s 1))
-          :else                        (keyword s))))))
+        (let [k (cond
+                  (str/starts-with? s "type/") (keyword s)
+                  (str/starts-with? s ":")     (keyword (subs s 1))
+                  :else                        (keyword s))]
+          (if (or (isa? k :Semantic/*) (isa? k :Relation/*))
+            k
+            (log/warnf "[shacl] Ignoring sban:semanticType %s on %s: not a Metabase semantic or relation type"
+                       (pr-str (:value t)) property-iri)))))))
 
 (defn- parse-long-literal [t]
   (when (literal? t)
@@ -371,7 +378,7 @@
                         (when lang-string? :type/Text)
                         (when (iri? target-cls) :type/Text)
                         :type/Text)
-        sem-type    (or (coerce-semantic-type sem-lit)
+        sem-type    (or (coerce-semantic-type sem-lit (:value path))
                         (when (iri? target-cls) :type/FK)
                         (semantic-type-from-datatype datatype-iri))
         descr       (->> [name-text desc-text]

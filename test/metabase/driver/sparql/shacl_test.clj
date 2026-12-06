@@ -205,10 +205,38 @@
     (is (nil? (pick-localized [] "nl")))))
 
 (deftest coerce-semantic-type-test
-  (is (= :type/URL (coerce-semantic-type {:type :literal :value "type/URL"})))
-  (is (= :type/FK  (coerce-semantic-type {:type :literal :value ":type/FK"})))
-  (is (nil? (coerce-semantic-type {:type :literal :value ""})))
-  (is (nil? (coerce-semantic-type nil))))
+  (let [coerce  #(coerce-semantic-type % (str base "p"))
+        literal (fn [v] {:type :literal :value v})]
+    (testing "semantic and relation types are kept"
+      (is (= :type/URL      (coerce (literal "type/URL"))))
+      (is (= :type/Quantity (coerce (literal "type/Quantity"))))
+      (is (= :type/FK       (coerce (literal ":type/FK")))))
+    (testing "a value Metabase would reject is ignored"
+      (doseq [v ["Category" "type/Catgory" "type/category" " type/URL" "type/Integer" "type/Text"]]
+        (is (nil? (coerce (literal v))) v))
+      (is (nil? (coerce {:type :iri :value (str base "type/URL")}))))
+    (testing "nothing to coerce"
+      (is (nil? (coerce (literal ""))))
+      (is (nil? (coerce {:type :bnode :id "b0"})))
+      (is (nil? (coerce nil))))))
+
+(deftest invalid-semantic-type-test
+  (let [ttl    (str "@prefix sh:   <http://www.w3.org/ns/shacl#> .\n"
+                    "@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .\n"
+                    "@prefix sban: <https://w3id.org/sban/ns#> .\n"
+                    "@prefix ex:   <https://example.org/> .\n"
+                    "ex:S a sh:NodeShape ; sh:targetClass ex:C ; sh:property\n"
+                    "  [ sh:path ex:fk ; sh:class ex:T ; sban:semanticType \"Category\" ] ,\n"
+                    "  [ sh:path ex:url ; sh:datatype xsd:anyURI ; sban:semanticType \"type/Integer\" ] ,\n"
+                    "  [ sh:path ex:text ; sh:datatype xsd:string ; sban:semanticType \"type/Catgory\" ] ,\n"
+                    "  [ sh:path ex:mail ; sh:datatype xsd:string ; sban:semanticType \"type/Email\" ] .\n")
+        shapes (shacl->metadata (shacl/parse-turtle ttl base) "")]
+    (testing "an invalid sban:semanticType falls back to the property's default"
+      (is (= {(str base "fk")   :type/FK
+              (str base "url")  :type/URL
+              (str base "text") nil
+              (str base "mail") :type/Email}
+             (update-vals (props-by-uri (first shapes)) :semantic-type))))))
 
 (deftest xsd-base-type-test
   (is (= :type/Integer        (xsd-base-type "http://www.w3.org/2001/XMLSchema#integer")))
