@@ -1183,6 +1183,34 @@
         (testing desc
           (is (string? (:sparql (compile-stage* stage)))))))))
 
+(deftest derived-stage-chained-join-test
+  (with-fixture
+    (let [from-a  [:field 4 {:join-alias "A"}]
+          to-b    [:field 1 {:join-alias "B"}]
+          with-b  [[:field "subject" nil] [:field 10 {:join-alias "B"}]]
+          refused (fn [join fields]
+                    (try (@#'mbql/compile-stage
+                          {:source-query {:source-table 100 :fields [[:field 1 nil] [:field 4 nil]]}
+                           :fields       fields
+                           :joins        [{:alias "A" :condition [:= [:field "geboorteplaats" nil] [:field 1 {:join-alias "A"}]]}
+                                          join]})
+                         nil
+                         (catch clojure.lang.ExceptionInfo e e)))]
+      (testing "a join that starts from a column of another join is refused over a source query"
+        (doseq [[desc condition fields] [["with a column of the join selected" [:= from-a to-b] with-b]
+                                         ["with none selected" [:= from-a to-b] [[:field "subject" nil]]]
+                                         ["with the operands reversed" [:= to-b from-a] with-b]
+                                         ["wrapped in a one-clause :and" [:and [:= from-a to-b]] with-b]]]
+          (testing desc
+            (let [e (refused {:alias "B" :condition condition} fields)]
+              (is (re-find #"cannot join \"B\" on \"A → geboorteplaats\"" (str (some-> e ex-message))))
+              (is (= driver-api/qp.error-type.unsupported-feature (:type (ex-data e))))))))
+      (testing "and so is a column read through a foreign key of another join"
+        (let [e (refused {:alias "B" :fk-field-id 4 :condition [:= from-a to-b]}
+                         [[:field "subject" nil] [:field 10 {:join-alias "B" :source-field 4}]])]
+          (is (re-find #"cannot read a column through \"A → geboorteplaats\"" (str (some-> e ex-message))))
+          (is (= driver-api/qp.error-type.unsupported-feature (:type (ex-data e)))))))))
+
 (deftest compile-derived-stage-over-temporal-bucket-test
   (with-fixture
     (testing "an outer stage finds a bucketed column by its raw name"

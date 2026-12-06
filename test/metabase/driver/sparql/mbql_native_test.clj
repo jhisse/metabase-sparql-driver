@@ -220,6 +220,62 @@
                                                                            (lib/with-join-alias col "C"))])
                                              (lib/with-join-alias "C")))))))))
 
+(defn- join-on-subject
+  "Return `q` left-joined as `alias` to every field of `table-query`'s table, on `lhs` = that table's subject."
+  [q table-query lhs alias]
+  (lib/join q (-> (lib/join-clause (lib.metadata/table table-query (lib/primary-source-table-id table-query))
+                                   [(lib/= lhs (lib/with-join-alias (tu/column table-query "subject") alias))])
+                  (lib/with-join-alias alias)
+                  (lib/with-join-fields :all))))
+
+(defn- summarized-people
+  "A query on top of people counted by employer: a later stage over a summarized query."
+  []
+  (let [q (tu/person-query)]
+    (-> q
+        (lib/breakout (tu/column q lib/breakoutable-columns "worksFor"))
+        (lib/aggregate (lib/count))
+        lib/append-stage)))
+
+(deftest chained-join-over-saved-question-test
+  (let [company (tu/company-query)
+        city    (tu/city-query)
+        chained (fn [q]
+                  (-> q
+                      (join-on-subject company (tu/column q "worksFor") "C")
+                      (join-on-subject city (lib/with-join-alias (tu/column company "headquarters") "C") "T")))]
+    (testing "a join on a column of another join fails over a saved question or a summarized query, instead of showing other columns' values"
+      (doseq [[desc q] {"a saved question"   (tu/native-card-query 9)
+                        "a summarized query" (summarized-people)}]
+        (testing desc
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot join \"T\" on \"C → headquarters\""
+                                (tu/compile-query (chained q)))))))
+    (testing "the same joins compile over a table"
+      (is (str/includes? (->sparql (chained (tu/person-query)))
+                         "<https://example.org/headquarters> ?T_subject . ?T_subject <https://example.org/population> ?T__population . }")))
+    (testing "a later stage still joins on a source column that an earlier join produced"
+      (let [q (lib/append-stage (join-on-subject (tu/person-query) company (tu/column (tu/person-query) "worksFor") "C"))]
+        (is (str/includes? (->sparql (join-on-subject q city (tu/column q lib/filterable-columns "headquarters") "T"))
+                           "BIND(?C__headquarters AS ?T__subject)"))))))
+
+(deftest column-through-joined-fk-over-saved-question-test
+  (let [company (tu/company-query)
+        joined  (fn [q] (join-on-subject q company (tu/column q "worksFor") "C"))
+        via-fk  (fn [q]
+                  (let [q (joined q)]
+                    (lib/with-fields q [(tu/column q "worksFor") (tu/column q lib/visible-columns "population")])))]
+    (testing "a column reached through a foreign key of a join fails over a saved question or a summarized query, instead of showing another column's values"
+      (doseq [[desc q] {"a saved question"   (tu/native-card-query 9)
+                        "a summarized query" (summarized-people)}]
+        (testing desc
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot read a column through \"C → headquarters\""
+                                (tu/compile-query (via-fk q)))))))
+    (testing "the same column compiles over a table"
+      (is (str/includes? (->sparql (via-fk (tu/person-query))) "?City__via__headquarters__via__C__population")))
+    (testing "a join on top of a saved question keeps the display value of its own foreign key"
+      (is (str/includes? (->sparql (joined (tu/native-card-query 9)))
+                         "?C__headquarters__http___www_w3_org_2000_01_rdf_schema_label")))))
+
 (deftest temporal-filters-test
   (let [q     (tu/person-query)
         born  (tu/column q "birthDate")

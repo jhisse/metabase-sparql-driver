@@ -214,9 +214,13 @@
    or its condition is the one shape the driver compiles: `[:= <column> <subject>]`,
    where `<subject>` is the joined table's subject and `<column>` holds its IRI.
    In a base stage `<column>` cannot be the subject; a derived stage reads the
-   joined values off the subject itself. A join with a saved question, a model
-   or a query with its own clauses is refused: the driver reads the joined
-   columns off the joined entity, so those clauses would be dropped."
+   joined values off the subject itself. In a derived stage `<column>` must also
+   be a column of the source, for an implicit join too: a column of another
+   join of the same stage (a chained join, or a foreign key of a joined table)
+   is refused, because a joined column is bound from a variable the source's
+   sub-`SELECT` projects. A join with a saved question, a model or a query with
+   its own clauses is refused: the driver reads the joined columns off the
+   joined entity, so those clauses would be dropped."
   [{:keys [alias condition fk-field-id] :as join} base-stage?]
   ;; A sub-query that only names a table compiles: Metabase wraps a joined table
   ;; that way, with the `:joins` of its remapped FK columns, which the compiler
@@ -228,19 +232,26 @@
     (throw (ex-info (format "The SPARQL driver cannot join %s: joining a saved question, a model or a summarized or filtered query is not supported."
                             (pr-str alias))
                     {:type driver-api/qp.error-type.unsupported-feature})))
-  (when-not fk-field-id
-    (let [[op & args]     (cond-> condition
-                            (and (= :and (first condition)) (= 2 (count condition))) second)
-          joined?         #(= alias (field-token->join-alias %))
-          [target & more] (filter joined? args)
-          source          (first (remove joined? args))
-          subject?        #(let [id (field-token->id %)] (or (= "subject" id) (id-field? id)))]
-      (when-not (and (= := op) (= 2 (count args)) (nil? more)
-                     (subject? target) (field-token->id source)
-                     (not (and base-stage? (subject? source))))
-        (throw (ex-info (format "The SPARQL driver cannot compile the join %s: it can only join on one condition, a column equal to the joined table's subject."
-                                (pr-str alias))
-                        {:type driver-api/qp.error-type.unsupported-feature}))))))
+  (let [[op & args]     (cond-> condition
+                          (and (= :and (first condition)) (= 2 (count condition))) second)
+        joined?         #(= alias (field-token->join-alias %))
+        [target & more] (filter joined? args)
+        source          (first (remove joined? args))
+        subject?        #(let [id (field-token->id %)] (or (= "subject" id) (id-field? id)))]
+    (when-not (or fk-field-id
+                  (and (= := op) (= 2 (count args)) (nil? more)
+                       (subject? target) (field-token->id source)
+                       (not (and base-stage? (subject? source)))))
+      (throw (ex-info (format "The SPARQL driver cannot compile the join %s: it can only join on one condition, a column equal to the joined table's subject."
+                              (pr-str alias))
+                      {:type driver-api/qp.error-type.unsupported-feature})))
+    (when (and (not base-stage?) (field-token->join-alias source))
+      (throw (ex-info (if fk-field-id
+                        (format "The SPARQL driver cannot read a column through %s: on top of a saved question, a model or a summarized query, it can only follow a foreign key of that source, not one of a joined table."
+                                (column-label source))
+                        (format "The SPARQL driver cannot join %s on %s: on top of a saved question, a model or a summarized query, a join must start from a column of that source, not from a column of another join."
+                                (pr-str alias) (column-label source)))
+                      {:type driver-api/qp.error-type.unsupported-feature})))))
 
 (defn- condition->fk-field-id
   "Return the field id of the FK-source side of a join `:condition` (see [[condition->fk-ref]])."
