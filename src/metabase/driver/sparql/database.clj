@@ -343,9 +343,9 @@
        :pk-column-name  uri/key-column})))
 
 (defn- describe-database-shacl
-  "Return one table per shape of the SHACL document of `database`. Throws when
-   the document cannot be loaded: an empty table set would make Metabase
-   retire every table."
+  "Return one table per class targeted by the shapes of the SHACL document of
+   `database`. Throws when the document cannot be loaded: an empty table set
+   would make Metabase retire every table."
   [database]
   (let [details       (:details database)
         naming        (uri/naming-context details)

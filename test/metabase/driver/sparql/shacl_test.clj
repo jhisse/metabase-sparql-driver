@@ -185,6 +185,61 @@
       (is (= #{(str base "titel") (str base "bron")}
              (set (keys (props-by-uri boek))))))))
 
+(def ^:private prefixes
+  (str "@prefix sh:  <http://www.w3.org/ns/shacl#> .\n"
+       "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+       "@prefix ex:  <https://example.org/> .\n"))
+
+(defn- shapes-of [& turtle-lines]
+  (shacl->metadata (shacl/parse-turtle (apply str prefixes turtle-lines) base) ""))
+
+(defn- property-uris [shapes class-name]
+  (->> shapes
+       (filter #(= (str base class-name) (:class-uri %)))
+       first :properties (map :property-uri) set))
+
+(deftest same-class-shapes-test
+  (let [shape  (fn [node descr datatype]
+                 (str node " a sh:NodeShape ; sh:targetClass ex:C ; sh:description \"" descr "\" ;\n"
+                      "  sh:property [ sh:path ex:age ; sh:datatype " datatype " ] .\n"))
+        winner (fn [earlier later]
+                 (let [shapes (shapes-of (shape earlier "earlier" "xsd:integer")
+                                         (shape later "later" "xsd:string"))]
+                   [(count shapes)
+                    (:description (first shapes))
+                    (:base-type (first (:properties (first shapes))))]))]
+    (testing "the shape that comes later in the document wins a conflict, on every parse, whatever the shapes are named"
+      (doseq [[earlier later] [["ex:S1" "ex:S2"] ["ex:S2" "ex:S1"] ["ex:S" "[]"] ["[]" "ex:S"] ["[]" "[]"]]]
+        (is (= #{[1 "later" :type/Text]}
+               (set (repeatedly 20 #(winner earlier later))))
+            (str earlier " then " later)))))
+  (testing "columns that only one shape declares are all kept, and so is the only description"
+    (let [shapes (shapes-of "ex:S1 a sh:NodeShape ; sh:targetClass ex:C ; sh:description \"only\" ;\n"
+                            "  sh:property [ sh:path ex:a ] .\n"
+                            "ex:S2 a sh:NodeShape ; sh:targetClass ex:C ; sh:property [ sh:path ex:b ] .\n")]
+      (is (= #{(str base "a") (str base "b")} (property-uris shapes "C")))
+      (is (= ["only"] (map :description shapes))))))
+
+(deftest several-target-classes-test
+  (testing "a shape with several sh:targetClass gives one table per class, each with the shape's columns"
+    (let [shapes (shapes-of "ex:S a sh:NodeShape ; sh:targetClass ex:A , ex:B ; sh:description \"Both\" ;\n"
+                            "  sh:property [ sh:path ex:name ] .\n")]
+      (is (= #{(str base "A") (str base "B")} (set (map :class-uri shapes))))
+      (is (= ["Both" "Both"] (map :description shapes)))
+      (is (= #{(str base "name")} (property-uris shapes "A") (property-uris shapes "B")))))
+  (testing "a target that is not an IRI is skipped, the others are kept"
+    (is (= [(str base "B")]
+           (map :class-uri (shapes-of "ex:S a sh:NodeShape ; sh:targetClass \"A\" , ex:B .\n")))))
+  (testing "inheritance and merging see each class of the shape"
+    (let [shapes (shapes-of "ex:P a sh:NodeShape ; sh:targetClass ex:A , ex:B ; sh:property [ sh:path ex:name ] .\n"
+                            "ex:X a sh:NodeShape ; sh:targetClass ex:B ; sh:property [ sh:path ex:extra ] .\n"
+                            "ex:K a sh:NodeShape ; sh:targetClass ex:Kid ; sh:node ex:P ;\n"
+                            "  sh:property [ sh:path ex:own ] .\n")]
+      (is (= 3 (count shapes)))
+      (is (= #{(str base "name")} (property-uris shapes "A")))
+      (is (= #{(str base "name") (str base "extra")} (property-uris shapes "B")))
+      (is (= #{(str base "name") (str base "own")} (property-uris shapes "Kid"))))))
+
 (deftest shacl->metadata-language-test
   (testing "switching the language re-picks sh:name literals"
     (let [shapes (shacl->metadata (shacl/parse-turtle turtle base) "en")
