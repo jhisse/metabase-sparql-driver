@@ -250,9 +250,10 @@
   (make-array Resource 0))
 
 (defn parse-turtle
-  "Parse Turtle `text` into a vector of `[s p o]` triples, where each term is a
-   small map (see [[term]]). Relative IRIs resolve against `base-iri` (nil
-   means none). Throws the RDF4J parse exception on malformed Turtle."
+  "Parse Turtle `text` into a vector of `[s p o]` triples in document order,
+   where each term is a small map (see [[term]]). Relative IRIs resolve
+   against `base-iri` (nil means none). Throws the RDF4J parse exception on
+   malformed Turtle."
   [text base-iri]
   (let [model (Rio/parse (StringReader. text) ^String (or base-iri "") RDFFormat/TURTLE
                          ^"[Lorg.eclipse.rdf4j.model.Resource;" no-contexts)]
@@ -401,27 +402,28 @@
        :lang-string?      lang-string?
        :hidden?           (hidden? spo prop-node true)})))
 
-(defn- shape
-  "Return the shape descriptor of `shape-node`, or nil for a shape without an
-   IRI `sh:targetClass` (only class-targeted shapes are synced).
+(defn- class-shapes
+  "Return the shape descriptors of `shape-node`: one per IRI `sh:targetClass`,
+   in document order, all with the same properties. nil for a shape without
+   one (only class-targeted shapes are synced).
 
    `:parent-shape-iris` carries the IRIs referenced via `sh:node` so that
    [[resolve-inheritance]] can flatten parent properties into the child."
   [spo shape-node lang]
-  (let [target-cls   (single spo shape-node (str sh "targetClass"))
-        desc-text    (pick-localized (objects spo shape-node (str sh "description")) lang)
-        prop-nodes   (objects spo shape-node (str sh "property"))
-        parent-iris  (->> (objects spo shape-node (str sh "node"))
+  (when-let [classes (->> (objects spo shape-node (str sh "targetClass"))
                           (filter iri?)
                           (map :value)
-                          vec)]
-    (when (iri? target-cls)
-      {:node-iri          (when (iri? shape-node) (:value shape-node))
-       :class-uri         (:value target-cls)
-       :hidden?           (hidden? spo shape-node false)
-       :description       desc-text
-       :parent-shape-iris parent-iris
-       :properties        (vec (keep #(property-shape spo % lang) prop-nodes))})))
+                          seq)]
+    (let [descriptor {:node-iri          (when (iri? shape-node) (:value shape-node))
+                      :hidden?           (hidden? spo shape-node false)
+                      :description       (pick-localized (objects spo shape-node (str sh "description")) lang)
+                      :parent-shape-iris (->> (objects spo shape-node (str sh "node"))
+                                              (filter iri?)
+                                              (map :value)
+                                              vec)
+                      :properties        (vec (keep #(property-shape spo % lang)
+                                                    (objects spo shape-node (str sh "property"))))}]
+      (map #(assoc descriptor :class-uri %) classes))))
 
 (defn- resolve-inheritance
   "Return `shapes` with each shape's properties merged recursively with those
@@ -451,15 +453,15 @@
 
 (defn- merge-shapes-by-class
   "Merge the shapes that target the same class into one, with the union of
-   their properties (on a property-URI conflict an arbitrary one wins, since
-   input order comes from a hash set)."
+   their properties. `shapes` come in document order: on a property-URI
+   conflict, and for the description, the later shape wins."
   [shapes]
   (->> shapes
        (group-by :class-uri)
        (map (fn [[class-uri ss]]
               {:class-uri   class-uri
                :hidden?     (boolean (some :hidden? ss))
-               :description (some :description ss)
+               :description (last (keep :description ss))
                :properties  (->> ss
                                  (mapcat :properties)
                                  (reduce (fn [acc p]
@@ -488,26 +490,27 @@
 
    Shapes flagged `sban:hide true` are pruned. Properties flagged
    `sban:hide true`, or `dash:hidden true` without `sban:hide`, are pruned
-   from their parent shape. Properties
-   inherited via `sh:node` are flattened in, and shapes targeting the same
-   class are merged into one. `lang` (a BCP-47
-   tag, may be blank) drives the language-preferred selection of
+   from their parent shape. Properties inherited via `sh:node` are flattened
+   in, and shapes targeting the same class are merged into one, where the
+   later shape in the document wins a conflict. A shape with several
+   `sh:targetClass` gives one descriptor per class. `lang` (a BCP-47 tag, may
+   be blank) drives the language-preferred selection of
    `sh:name`/`sh:description` literals."
   [triples lang]
   (let [spo         (index-spo triples)
         ;; Pick up shapes via *either* `rdf:type sh:NodeShape` or by being the
         ;; subject of `sh:targetClass` — handles SHACL files that omit the type.
-        shape-nodes (-> #{}
-                        (into (keep (fn [[s preds]]
-                                      (when (some (fn [o] (iri= o (str sh "NodeShape")))
-                                                  (get preds (str rdf "type")))
-                                        s))
-                                    spo))
-                        (into (keep (fn [[s preds]]
-                                      (when (contains? preds (str sh "targetClass")) s))
-                                    spo)))
+        ;; Kept in the order they first appear in the document, which decides
+        ;; the winner in merge-shapes-by-class.
+        shape-nodes (->> triples
+                         (keep (fn [[s p o]]
+                                 (when (or (iri= p (str sh "targetClass"))
+                                           (and (iri= p (str rdf "type"))
+                                                (iri= o (str sh "NodeShape"))))
+                                   s)))
+                         distinct)
         shapes      (->> shape-nodes
-                         (keep #(shape spo % lang))
+                         (mapcat #(class-shapes spo % lang))
                          (remove :hidden?)
                          resolve-inheritance
                          merge-shapes-by-class)]
