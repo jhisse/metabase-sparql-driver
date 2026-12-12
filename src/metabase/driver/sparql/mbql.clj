@@ -972,6 +972,12 @@
       (zipmap names vars)
       (default-name->var (:breakout stage) (:aggregation stage) vars prefix))))
 
+(def ^:private no-value
+  "A cast that is always invalid, so the projection it feeds stays unbound in
+   every engine. `COALESCE()` with no argument would be shorter, but RDF4J
+   rejects it."
+  (str xsd-integer "(\"x\")"))
+
 (defn- aggregation->projection
   "Compile one aggregation clause to a SPARQL projection
    `{:select \"(EXPR AS ?<prefix>N)\" :var \"<prefix>N\"}`. `token->var`
@@ -981,7 +987,13 @@
    `[:count]` with no argument becomes `COUNT(DISTINCT ?subject)` in a base
    stage (so the multi-valued OPTIONAL fan-out does not inflate entity counts);
    when `count-all?` is true (derived stage, no `?subject` var) it becomes
-   `COUNT(*)`."
+   `COUNT(*)`.
+
+   `:sum` and `:avg` skip rows without the value, as SQL does. Oxigraph and Jena
+   leave the whole aggregate unbound when one input is unbound, so the value
+   goes through `COALESCE(…, 0)`, and the average divides by the `COUNT` of the
+   value, cast to `xsd:decimal` because Virtuoso divides integers as integers.
+   A group with no value at all gets [[no-value]] and stays empty."
   [agg index token->var count-all? prefix]
   (let [agg     (unwrap-aggregation agg)
         op      (when (sequential? agg) (first agg))
@@ -997,8 +1009,11 @@
                               count-all? "COUNT(*)"
                               :else      "COUNT(DISTINCT ?subject)")
                   :distinct (when arg-var (format "COUNT(DISTINCT ?%s)" arg-var))
-                  :sum      (when arg-var (format "SUM(?%s)" arg-var))
-                  :avg      (when arg-var (format "AVG(?%s)" arg-var))
+                  :sum      (when arg-var
+                              (format "IF(COUNT(?%1$s) > 0, SUM(COALESCE(?%1$s, 0)), %2$s)" arg-var no-value))
+                  :avg      (when arg-var
+                              (format "IF(COUNT(?%1$s) > 0, SUM(COALESCE(?%1$s, 0)) / %2$s(COUNT(?%1$s)), %3$s)"
+                                      arg-var xsd-decimal no-value))
                   :min      (when arg-var (format "MIN(?%s)" arg-var))
                   :max      (when arg-var (format "MAX(?%s)" arg-var))
                   nil)]

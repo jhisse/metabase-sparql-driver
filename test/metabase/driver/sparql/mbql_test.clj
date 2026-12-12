@@ -110,7 +110,7 @@
       (is (= {:select "(COUNT(*) AS ?ag_0)" :var "ag_0"}
              (f [:count] 0 (constantly nil) true))))
     (testing "sum/avg/min/max/distinct projections"
-      (is (= {:select "(SUM(?amount) AS ?ag_1)" :var "ag_1"}
+      (is (= {:select "(IF(COUNT(?amount) > 0, SUM(COALESCE(?amount, 0)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\")) AS ?ag_1)" :var "ag_1"}
              (f [:sum [:field "amount" nil]] 1 (constantly "amount"))))
       (is (= {:select "(MIN(?amount) AS ?ag_0)" :var "ag_0"}
              (f [:min [:field "amount" nil]] 0 (constantly "amount"))))
@@ -281,7 +281,7 @@
 
 (deftest avg-max-count-field-projection-test
   (let [f project-agg]
-    (is (= {:select "(AVG(?amount) AS ?ag_0)" :var "ag_0"}
+    (is (= {:select "(IF(COUNT(?amount) > 0, SUM(COALESCE(?amount, 0)) / <http://www.w3.org/2001/XMLSchema#decimal>(COUNT(?amount)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\")) AS ?ag_0)" :var "ag_0"}
            (f [:avg [:field "amount" nil]] 0 (constantly "amount"))))
     (is (= {:select "(MAX(?amount) AS ?ag_2)" :var "ag_2"}
            (f [:max [:field "amount" nil]] 2 (constantly "amount"))))
@@ -639,7 +639,7 @@
                              :aggregation [[:sum [:field 3 nil]]]
                              :breakout [[:field 2 nil]]})]
         (is (= ["naam" "ag_0"] vars))
-        (is (str/includes? sparql "(SUM(?leeftijd) AS ?ag_0)"))))
+        (is (str/includes? sparql "SUM(COALESCE(?leeftijd, 0))"))))
     (testing "a breakout without aggregations still groups (distinct values)"
       (let [{:keys [sparql vars]}
             (compile-stage* {:source-table 100
@@ -1093,7 +1093,7 @@
           compile #(@#'mbql/compile-stage (assoc % :source-query source :source-metadata meta))]
       (testing "a source column referenced by field id resolves through the source metadata"
         (is (str/includes? (:sparql (parsed (compile {:breakout [[:field 2 nil]] :aggregation [[:sum [:field 3 nil]]]})))
-                           "SELECT ?naam (SUM(?leeftijd) AS ?ag_0)")))
+                           "SELECT ?naam (IF(COUNT(?leeftijd) > 0, SUM(COALESCE(?leeftijd, 0))")))
       (testing "a field the source does not return fails"
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot group by \"geboorteplaats\""
                               (compile {:breakout [[:field 4 nil]] :aggregation [[:count]]}))))

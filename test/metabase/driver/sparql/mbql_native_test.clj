@@ -300,6 +300,13 @@
           (is (str/includes? sparql (str "?birthDate >= \"1995-01-01\"^^" xsd "date>")))
           (is (str/includes? sparql (str "?birthDate < \"2025-01-01\"^^" xsd "date>"))))))))
 
+(deftest sum-and-average-skip-missing-values-test
+  (let [q      (tu/person-query)
+        age    (tu/column q "age")
+        sparql (->sparql (-> q (lib/aggregate (lib/sum age)) (lib/aggregate (lib/avg age))))]
+    (is (str/includes? sparql "(IF(COUNT(?age) > 0, SUM(COALESCE(?age, 0)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\")) AS ?ag_0)"))
+    (is (str/includes? sparql "(IF(COUNT(?age) > 0, SUM(COALESCE(?age, 0)) / <http://www.w3.org/2001/XMLSchema#decimal>(COUNT(?age)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\")) AS ?ag_1)"))))
+
 (deftest custom-columns-test
   (let [q      (tu/person-query)
         label  (tu/column q tu/rdfs-label)
@@ -322,7 +329,7 @@
             sparql (->sparql (-> dbl
                                  (lib/aggregate (lib/sum (lib/expression-ref dbl "double")))))]
         (is (str/includes? sparql "BIND((?age * 2) AS ?double)"))
-        (is (str/includes? sparql "(SUM(?double) AS ?ag_0)")))
+        (is (str/includes? sparql "SUM(COALESCE(?double, 0))")))
       (let [sparql (->sparql (-> shout (lib/breakout (ref shout)) (lib/aggregate (lib/count))))]
         (is (str/includes? sparql "GROUP BY ?shout"))))
     (testing "a later stage reads the column through the sub-SELECT and can build on it"
