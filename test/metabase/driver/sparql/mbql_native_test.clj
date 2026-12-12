@@ -114,7 +114,7 @@
         count-of (fn [stage] (first (filter #(= "count" (:name %)) (lib/aggregable-columns stage nil))))]
     (testing "an aggregation over an aggregation binds a variable the sub-SELECT does not project"
       (is (str/includes? (->sparql (lib/aggregate counts (lib/min (count-of counts))))
-                         "SELECT (MIN(?ag_0) AS ?ag1_0)")))
+                         "SELECT (MIN(?ag_0) AS ?ag1_v0)")))
     (testing "a count by count: Lib names the breakout `count` and the new count `count_2`"
       (let [count-of-counts (-> counts
                                 (lib/breakout (tu/column counts lib/breakoutable-columns "count"))
@@ -122,13 +122,13 @@
                                 (lib/append-stage))
             [by-count new-count] (lib/aggregable-columns count-of-counts nil)]
         (is (str/includes? (->sparql (lib/aggregate count-of-counts (lib/max by-count)))
-                           "SELECT (MAX(?ag_0) AS ?ag2_0)"))
+                           "SELECT (MAX(?ag_0) AS ?ag2_v0)"))
         (is (str/includes? (->sparql (lib/aggregate count-of-counts (lib/max new-count)))
-                           "SELECT (MAX(?ag1_0) AS ?ag2_0)"))))
+                           "SELECT (MAX(?ag1_0) AS ?ag2_v0)"))))
     (testing "a stage that only filters keeps the aggregation's name for the next one"
       (let [filtered (-> counts (lib/filter (lib/> (count-of counts) 0)) (lib/append-stage))]
         (is (str/includes? (->sparql (lib/aggregate filtered (lib/max (count-of filtered))))
-                           "SELECT (MAX(?ag_0) AS ?ag1_0)"))))
+                           "SELECT (MAX(?ag_0) AS ?ag1_v0)"))))
     (testing "the next stage finds each column by Lib's name, deduplicated and truncated as Lib does"
       (let [named (fn [cols nm] (first (filter #(= nm (:lib/source-column-alias %)) cols)))
             age   (tu/column q "age")]
@@ -147,7 +147,7 @@
             (is (str/starts-with? sparql "SELECT ?ag_1 ?ag1_0 ?ag1_1\n"))
             (is (str/includes? sparql "FILTER (?ag_1 > 5)"))
             (is (str/includes? (->sparql (lib/aggregate regrouped (lib/max (named (lib/aggregable-columns regrouped nil) "count_2_2"))))
-                               "SELECT (MAX(?ag1_1) AS ?ag2_0)"))))
+                               "SELECT (MAX(?ag1_1) AS ?ag2_v0)"))))
         (testing "names that differ only in case"
           (let [with-expr (lib/expression q "Count" (lib/+ age 1))
                 counted   (-> with-expr
@@ -164,7 +164,7 @@
                               (lib/aggregate (lib/count))
                               (lib/append-stage))]
             (is (str/includes? (->sparql (lib/aggregate counted (lib/max (first (lib/aggregable-columns counted nil)))))
-                               (str "SELECT (MAX(?" long-name ") AS ?ag1_0)")))))))
+                               (str "SELECT (MAX(?" long-name ") AS ?ag1_v0)")))))))
     (testing "a stage that drops an aggregation and reuses its name hands the next stage its own column"
       (let [renamed (-> counts
                         (lib/expression "count" (lib/* (count-of counts) 100))
@@ -172,7 +172,7 @@
                                                     (lib/expression-ref $ "count")]))
                         (lib/append-stage))]
         (is (str/includes? (->sparql (lib/aggregate renamed (lib/max (count-of renamed))))
-                           "SELECT (MAX(?count) AS ?ag_0)"))))
+                           "SELECT (MAX(?count) AS ?ag_v0)"))))
     (testing "a custom column listed before a source column of the same name takes that name"
       (let [renamed (-> counts
                         (lib/expression "count" (lib/* (count-of counts) 100))
@@ -183,9 +183,9 @@
             [expr-count _ source-count] (lib/aggregable-columns renamed nil)]
         (is (= ["count" "count_2"] (map :lib/source-column-alias [expr-count source-count])))
         (is (str/includes? (->sparql (lib/aggregate renamed (lib/max expr-count)))
-                           "SELECT (MAX(?count) AS ?ag1_0)"))
+                           "SELECT (MAX(?count) AS ?ag1_v0)"))
         (is (str/includes? (->sparql (lib/aggregate renamed (lib/max source-count)))
-                           "SELECT (MAX(?ag_0) AS ?ag1_0)"))))
+                           "SELECT (MAX(?ag_0) AS ?ag1_v0)"))))
     (testing "the last stage picks and reorders the source's columns by Lib's names"
       (let [label-col  #(tu/column % lib/fieldable-columns tu/rdfs-label)
             picked     (fn [stage cols] (->sparql (lib/with-fields stage cols)))
@@ -306,6 +306,50 @@
         sparql (->sparql (-> q (lib/aggregate (lib/sum age)) (lib/aggregate (lib/avg age))))]
     (is (str/includes? sparql "(IF(COUNT(?age) > 0, SUM(COALESCE(?age, 0)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\")) AS ?ag_0)"))
     (is (str/includes? sparql "(IF(COUNT(?age) > 0, SUM(COALESCE(?age, 0)) / <http://www.w3.org/2001/XMLSchema#decimal>(COUNT(?age)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\")) AS ?ag_1)"))))
+
+(deftest min-and-max-skip-missing-values-test
+  (testing "over the table, the column is read in a sub-SELECT without the rows that miss it"
+    (let [q (tu/city-query)]
+      (is (= (str "SELECT (SAMPLE(?ag_v0) AS ?ag_0)\n"
+                  "WHERE {\n"
+                  "  {\n"
+                  "    SELECT (MIN(?population) AS ?ag_v0)\n"
+                  "    WHERE {\n"
+                  "  ?subject a <https://example.org/City> .\n"
+                  "  OPTIONAL { ?subject <https://example.org/population> ?population . }\n"
+                  "  FILTER(BOUND(?population))\n"
+                  "    }\n"
+                  "  }\n"
+                  "}\n")
+             (->sparql (lib/aggregate q (lib/min (tu/column q "population"))))))))
+  (testing "grouped: one sub-SELECT per column and one for the other aggregations, grouped again over their UNION"
+    (let [q      (tu/company-query)
+          sparql (->sparql (-> q
+                               (lib/breakout (tu/column q lib/breakoutable-columns "listed"))
+                               (lib/aggregate (lib/count))
+                               (lib/aggregate (lib/min (tu/column q "employees")))
+                               (lib/aggregate (lib/max (tu/column q "revenue")))))]
+      (is (str/starts-with? sparql (str "SELECT ?listed (SAMPLE(?ag_v0) AS ?ag_0) (SAMPLE(?ag_v1) AS ?ag_1) (SAMPLE(?ag_v2) AS ?ag_2)\n"
+                                        "WHERE {\n  {\n    SELECT ?listed (COUNT(DISTINCT ?subject) AS ?ag_v0)\n")))
+      (is (str/includes? sparql "SELECT ?listed (MIN(?employees) AS ?ag_v1)"))
+      (is (str/includes? sparql "FILTER(BOUND(?employees))"))
+      (is (str/includes? sparql "SELECT ?listed (MAX(?revenue) AS ?ag_v2)"))
+      (is (str/includes? sparql "FILTER(BOUND(?revenue))"))
+      (is (= 2 (count (re-seq #"\n  UNION\n" sparql))))
+      (is (= 4 (count (re-seq #"GROUP BY \?listed\n" sparql))))
+      (is (str/ends-with? sparql "}\nGROUP BY ?listed\nORDER BY ASC(?listed)\n"))))
+  (testing "a later stage grouped by two columns groups every sub-SELECT by both"
+    (let [q      (lib/append-stage (tu/company-query))
+          column #(tu/column q lib/breakoutable-columns %)
+          sparql (->sparql (-> q
+                               (lib/breakout (column "listed"))
+                               (lib/breakout (column "employees"))
+                               (lib/aggregate (lib/count))
+                               (lib/aggregate (lib/min (tu/column q lib/visible-columns "revenue")))))]
+      (is (= 3 (count (re-seq #"GROUP BY \?listed \?employees\n" sparql))))
+      (is (str/includes? sparql "(COUNT(*) AS ?ag_v0)"))
+      (is (str/includes? sparql "(MIN(?revenue) AS ?ag_v1)"))
+      (is (str/includes? sparql "FILTER(BOUND(?revenue))")))))
 
 (deftest custom-columns-test
   (let [q      (tu/person-query)

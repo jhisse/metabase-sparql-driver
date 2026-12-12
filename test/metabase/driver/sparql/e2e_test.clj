@@ -338,6 +338,50 @@
         (is (= [[30000 30000M]]
                (:rows (tu/run-query (-> q2 (lib/aggregate (lib/sum pop2)) (lib/aggregate (lib/avg pop2)))))))))))
 
+(deftest ^:integration min-and-max-skip-missing-values-test
+  (let [min-max (fn [q col] (-> q (lib/aggregate (lib/min col)) (lib/aggregate (lib/max col))))
+        q       (tu/city-query)
+        pop     (tu/column q "population")]
+    (testing "over the table, a row without the value is skipped"
+      (is (= [[30000 30000]] (:rows (tu/run-query (min-max q pop))))))
+    (testing "a query with no rows is empty"
+      (is (= [[nil nil]]
+             (:rows (tu/run-query (min-max (lib/filter q (lib/= (tu/column q tu/rdfs-label) "Nowhere")) pop))))))
+    (testing "a group with no value at all is empty"
+      (is (= {["Shelbyville" nil nil] 1 ["Springfield" 30000 30000] 1}
+             (frequencies (:rows (tu/run-query (min-max (lib/breakout q (tu/column q lib/breakoutable-columns tu/rdfs-label)) pop)))))))
+    (testing "in a later stage too"
+      (let [q2   (lib/append-stage q)
+            pop2 (tu/column q2 lib/visible-columns "population")]
+        (is (= [[30000 30000]] (:rows (tu/run-query (min-max q2 pop2)))))
+        (is (= {["Shelbyville" nil nil] 1 ["Springfield" 30000 30000] 1}
+               (frequencies (:rows (tu/run-query
+                                    (min-max (lib/breakout q2 (tu/column q2 lib/breakoutable-columns tu/rdfs-label)) pop2))))))))
+    (let [q      (tu/company-query)
+          hq-pop (via-fk q lib/visible-columns "headquarters" "population")
+          emp    (tu/column q "employees")]
+      (testing "grouped, next to a count, through a foreign key, sorted and limited"
+        ;; Acme (Springfield) and Initech (Shelbyville, no population) are listed, Globex is not
+        (let [g (-> q
+                    (lib/breakout (tu/column q lib/breakoutable-columns "listed"))
+                    (lib/aggregate (lib/count))
+                    (lib/aggregate (lib/min hq-pop))
+                    (lib/aggregate (lib/max emp)))]
+          (is (= {[false 1 30000 45] 1 [true 2 30000 300] 1} (frequencies (:rows (tu/run-query g)))))
+          (is (= [[true 2 30000 300]]
+                 (:rows (tu/run-query (-> g (lib/order-by (lib/aggregation-ref g 0) :desc) (lib/limit 1))))))))
+      (testing "the group without a grouping value keeps its own minimum and maximum"
+        (is (= {[30000 45 120] 1 [nil 300 300] 1}
+               (frequencies (:rows (tu/run-query
+                                    (min-max (lib/breakout q (via-fk q lib/breakoutable-columns "headquarters" "population")) emp)))))))
+      (testing "grouped by a date bucket"
+        (is (= [45 120 300]
+               (sort (map last (:rows (tu/run-query
+                                       (-> q
+                                           (lib/breakout (lib/with-temporal-bucket
+                                                           (tu/column q lib/breakoutable-columns "foundedOn") :year))
+                                           (lib/aggregate (lib/min emp)))))))))))))
+
 (deftest ^:integration string-and-empty-filters-test
   (let [q     (tu/person-query)
         label (tu/column q tu/rdfs-label)
