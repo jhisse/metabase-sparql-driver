@@ -980,7 +980,7 @@
 
 (defn- aggregation->projection
   "Compile one aggregation clause to a SPARQL projection
-   `{:select \"(EXPR AS ?<prefix>N)\" :var \"<prefix>N\"}`. `token->var`
+   `{:expr \"EXPR\" :var \"<prefix>N\"}`. `token->var`
    resolves a field token to its SPARQL variable. Throws for an aggregation it cannot compile,
    which would otherwise drop the column.
 
@@ -993,7 +993,10 @@
    leave the whole aggregate unbound when one input is unbound, so the value
    goes through `COALESCE(…, 0)`, and the average divides by the `COUNT` of the
    value, cast to `xsd:decimal` because Virtuoso divides integers as integers.
-   A group with no value at all gets [[no-value]] and stays empty."
+   A group with no value at all gets [[no-value]] and stays empty.
+
+   `:min` and `:max` also return their variable as `:bound-var`, which
+   [[grouped-select]] uses."
   [agg index token->var count-all? prefix]
   (let [agg     (unwrap-aggregation agg)
         op      (when (sequential? agg) (first agg))
@@ -1021,8 +1024,46 @@
       (throw (ex-info (format "The SPARQL driver does not support the %s aggregation." (some-> op name))
                       {:type driver-api/qp.error-type.unsupported-feature
                        :clause agg})))
-    {:select (format "(%s AS ?%s)" expr out)
-     :var    out}))
+    (cond-> {:expr expr :var out}
+      (#{:min :max} op) (assoc :bound-var arg-var))))
+
+(defn- grouped-select
+  "Render a `SELECT` of `breakout-vars` and `agg-projections` (see
+   [[aggregation->projection]]) over `body`, the content of its WHERE, grouped
+   by the breakouts. The caller appends `ORDER BY` and `LIMIT`.
+
+   `MIN` and `MAX` skip rows without the value, as SQL does: Oxigraph and Jena
+   leave them unbound when one input is unbound. Each column under them (their
+   `:bound-var`) is aggregated in a grouped sub-SELECT of its own, over `body`
+   and `FILTER(BOUND(…))`, and the other aggregations in one more, which keeps
+   the groups without a value. The UNION of the sub-SELECTs is grouped again by
+   the breakouts, and `SAMPLE` takes the one bound value of each aggregation,
+   named `<prefix>v<N>` inside. Not a join: SPARQL joins an unbound breakout
+   with any value, and Virtuoso evaluates an `OPTIONAL` sub-SELECT once per row."
+  [breakout-vars agg-projections body prefix]
+  (let [vars     #(map (partial str "?") %)
+        inner    #(str prefix "v" (subs % (count prefix)))
+        select   (fn [rename projections]
+                   (str/join " " (concat (vars breakout-vars)
+                                         (for [{:keys [expr var]} projections]
+                                           (format "(%s AS ?%s)" expr (rename var))))))
+        group-by (when (seq breakout-vars) (str "GROUP BY " (str/join " " (vars breakout-vars)) "\n"))
+        bound    (filter :bound-var agg-projections)]
+    (if (empty? bound)
+      (str "SELECT " (select identity agg-projections) "\nWHERE {\n" body "\n}\n" group-by)
+      (let [others   (remove :bound-var agg-projections)
+            branch   (fn [projections filter-line]
+                       (str "  {\n"
+                            "    SELECT " (select inner projections) "\n"
+                            "    WHERE {\n" body "\n" filter-line "    }\n"
+                            (when group-by (str "    " group-by))
+                            "  }\n"))
+            branches (concat (when (or (seq breakout-vars) (seq others)) [(branch others "")])
+                             (for [v (distinct (map :bound-var bound))]
+                               (branch (filter #(= v (:bound-var %)) bound) (str "  FILTER(BOUND(?" v "))\n"))))]
+        (str "SELECT " (select identity (for [{:keys [var]} agg-projections]
+                                          {:expr (str "SAMPLE(?" (inner var) ")") :var var}))
+             "\nWHERE {\n" (str/join "  UNION\n" branches) "}\n" group-by)))))
 
 (def ^:private temporal-bucket-exprs
   "SPARQL expression per breakout `:temporal-unit`, as a format string over the
@@ -1236,7 +1277,8 @@
    that prior join's intermediate var, and the path chains the hops.
 
    Aggregation and breakout-only queries project only breakout columns and
-   aggregate expressions, with a `GROUP BY` over the breakouts. Throws when a
+   aggregate expressions, with a `GROUP BY` over the breakouts; see
+   [[grouped-select]] for Minimum and Maximum. Throws when a
    `:source-field` the stage would follow is not a foreign key, or when a join
    is one [[check-join-condition!]] rejects.
 
@@ -1557,13 +1599,6 @@
                                        (or (some #{v} result-vars)
                                            (some (fn [[fid a]] (and (= alias a) (id-field? fid))) joined-pairs)))]
                         (format "  BIND(?%s AS ?%s)" inter v))
-        select-part (if agg?
-                      (str "SELECT "
-                           (str/join " " (concat (map #(str "?" %) breakout-vars)
-                                                 (map :select agg-projections))))
-                      (str "SELECT " (str/join " " (map #(str "?" %) result-vars))))
-        group-by-clause (when (and agg? (seq breakout-vars))
-                          (str "GROUP BY " (str/join " " (map #(str "?" %) breakout-vars))))
         order-clause (if agg?
                        (compile-agg-order-by order-by (:token->var bucketed) agg-prefix)
                        (compile-order-by order-by field-id->var pair->target-var))
@@ -1580,10 +1615,10 @@
                          ;; A join sharing a FK column's var repeats that column's OPTIONAL.
                          distinct
                          (str/join "\n"))
-        where-part  (str "WHERE {\n" where-body "\n}")
-        query       (str (str/trim select-part) "\n"
-                         where-part "\n"
-                         (when group-by-clause (str group-by-clause "\n"))
+        query       (str (if agg?
+                           (grouped-select breakout-vars agg-projections where-body agg-prefix)
+                           (str "SELECT " (str/join " " (map #(str "?" %) result-vars)) "\n"
+                                "WHERE {\n" where-body "\n}\n"))
                          (when order-clause (str order-clause "\n"))
                          limit-part)]
     (log/debugf "[sparql.mbql] Compiled base stage: %s" query)
@@ -1875,33 +1910,21 @@
                         reconciled     (vec (:vars reconciled))
                         projected-vars projected-vars
                         :else          passthrough-vars)
-        select-part   (if agg?
-                        (str "SELECT "
-                             (str/join " " (concat (map #(str "?" %) breakout-vars)
-                                                   (map :select agg-projections))))
-                        (str "SELECT " (str/join " " (map #(str "?" %) result-vars))))
-        group-by-clause (when (and agg? (seq breakout-vars))
-                          (str "GROUP BY " (str/join " " (map #(str "?" %) breakout-vars))))
         order-clause  (if agg?
                         (compile-agg-order-by order-by (:token->var bucketed) agg-prefix)
                         (compile-order-by order-by outer-field-id->var pair->target-var))
         filters       (when filter-clause
                         (or (compile-basic-filter filter-clause outer-field-id->var pair->target-var) []))
-        query         (str (str/trim select-part) "\n"
-                           "WHERE {\n"
-                           "  {\n" (:sparql inner) "\n  }\n"
-                           (when (seq remap-entries)
-                             (str (str/join "\n" (map :optional remap-entries)) "\n"))
-                           (when (seq (:optionals reconciled))
-                             (str (str/join "\n" (:optionals reconciled)) "\n"))
-                           (when (seq expr-bind-lines)
-                             (str (str/join "\n" expr-bind-lines) "\n"))
-                           (when (seq (:binds bucketed))
-                             (str (str/join "\n" (:binds bucketed)) "\n"))
-                           (when (seq filters)
-                             (str (str/join "\n" filters) "\n"))
-                           "}\n"
-                           (when group-by-clause (str group-by-clause "\n"))
+        body          (str/join "\n" (concat [(str "  {\n" (:sparql inner) "\n  }")]
+                                             (map :optional remap-entries)
+                                             (:optionals reconciled)
+                                             expr-bind-lines
+                                             (:binds bucketed)
+                                             filters))
+        query         (str (if agg?
+                             (grouped-select breakout-vars agg-projections body agg-prefix)
+                             (str "SELECT " (str/join " " (map #(str "?" %) result-vars)) "\n"
+                                  "WHERE {\n" body "\n}\n"))
                            (when order-clause (str order-clause "\n"))
                            (limit-clause stage))]
     (log/debugf "[sparql.mbql] Compiled derived stage: %s" query)

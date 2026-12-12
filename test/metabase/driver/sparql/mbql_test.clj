@@ -104,20 +104,20 @@
 (deftest aggregation->projection-test
   (let [f project-agg]
     (testing "arg-less count is a DISTINCT subject count in a base stage"
-      (is (= {:select "(COUNT(DISTINCT ?subject) AS ?ag_0)" :var "ag_0"}
+      (is (= {:expr "COUNT(DISTINCT ?subject)" :var "ag_0"}
              (f [:count] 0 (constantly nil)))))
     (testing "arg-less count becomes COUNT(*) when count-all? is set"
-      (is (= {:select "(COUNT(*) AS ?ag_0)" :var "ag_0"}
+      (is (= {:expr "COUNT(*)" :var "ag_0"}
              (f [:count] 0 (constantly nil) true))))
     (testing "sum/avg/min/max/distinct projections"
-      (is (= {:select "(IF(COUNT(?amount) > 0, SUM(COALESCE(?amount, 0)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\")) AS ?ag_1)" :var "ag_1"}
+      (is (= {:expr "IF(COUNT(?amount) > 0, SUM(COALESCE(?amount, 0)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\"))" :var "ag_1"}
              (f [:sum [:field "amount" nil]] 1 (constantly "amount"))))
-      (is (= {:select "(MIN(?amount) AS ?ag_0)" :var "ag_0"}
+      (is (= {:expr "MIN(?amount)" :var "ag_0" :bound-var "amount"}
              (f [:min [:field "amount" nil]] 0 (constantly "amount"))))
-      (is (= {:select "(COUNT(DISTINCT ?amount) AS ?ag_0)" :var "ag_0"}
+      (is (= {:expr "COUNT(DISTINCT ?amount)" :var "ag_0"}
              (f [:distinct [:field "amount" nil]] 0 (constantly "amount")))))
     (testing "an :aggregation-options wrapper is transparent"
-      (is (= {:select "(COUNT(*) AS ?ag_0)" :var "ag_0"}
+      (is (= {:expr "COUNT(*)" :var "ag_0"}
              (f [:aggregation-options [:count] {:name "c"}] 0 (constantly nil) true))))
     (testing "an aggregation it cannot compile throws instead of dropping the column"
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"does not support the stddev aggregation"
@@ -281,12 +281,12 @@
 
 (deftest avg-max-count-field-projection-test
   (let [f project-agg]
-    (is (= {:select "(IF(COUNT(?amount) > 0, SUM(COALESCE(?amount, 0)) / <http://www.w3.org/2001/XMLSchema#decimal>(COUNT(?amount)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\")) AS ?ag_0)" :var "ag_0"}
+    (is (= {:expr "IF(COUNT(?amount) > 0, SUM(COALESCE(?amount, 0)) / <http://www.w3.org/2001/XMLSchema#decimal>(COUNT(?amount)), <http://www.w3.org/2001/XMLSchema#integer>(\"x\"))" :var "ag_0"}
            (f [:avg [:field "amount" nil]] 0 (constantly "amount"))))
-    (is (= {:select "(MAX(?amount) AS ?ag_2)" :var "ag_2"}
+    (is (= {:expr "MAX(?amount)" :var "ag_2" :bound-var "amount"}
            (f [:max [:field "amount" nil]] 2 (constantly "amount"))))
     (testing "count over a field counts that variable, not the subject"
-      (is (= {:select "(COUNT(?amount) AS ?ag_0)" :var "ag_0"}
+      (is (= {:expr "COUNT(?amount)" :var "ag_0"}
              (f [:count [:field "amount" nil]] 0 (constantly "amount")))))))
 
 (deftest unsupported-filter-clause-test
@@ -998,7 +998,7 @@
                                     :aggregation [[:min [:field "ag_0" nil]]]})]
         (is (nil? (tu/sparql-syntax-error sparql)) sparql)
         (is (= ["ag1_0"] vars))
-        (is (str/includes? sparql "(MIN(?ag_0) AS ?ag1_0)"))
+        (is (str/includes? sparql "(MIN(?ag_0) AS ?ag1_v0)"))
         (testing "the outer stage adds no GROUP BY (only the inner card's remains)"
           (is (= 1 (count (re-seq #"GROUP BY" sparql)))))))
     (testing "each nesting level names its aggregations with its own prefix"
@@ -1014,13 +1014,13 @@
             (is (= ["ag2_0"] vars))
             (is (str/includes? sparql "(COUNT(DISTINCT ?subject) AS ?ag_0)"))
             (is (str/includes? sparql "SELECT ?ag_0 (COUNT(*) AS ?ag1_0)"))
-            (is (str/includes? sparql "(MAX(?ag_0) AS ?ag2_0)")))
-          (is (str/includes? (:sparql (max-of "count_2")) "(MAX(?ag1_0) AS ?ag2_0)")))
+            (is (str/includes? sparql "(MAX(?ag_0) AS ?ag2_v0)")))
+          (is (str/includes? (:sparql (max-of "count_2")) "(MAX(?ag1_0) AS ?ag2_v0)")))
         (testing "without Lib's names, the columns keep their default names"
           (let [unnamed #(compile-stage* {:source-query (dissoc count-of-counts ::mbql/column-names)
                                           :aggregation  [[:max [:field % nil]]]})]
-            (is (str/includes? (:sparql (unnamed "count")) "(MAX(?ag_0) AS ?ag2_0)"))
-            (is (str/includes? (:sparql (unnamed "count_2")) "(MAX(?ag1_0) AS ?ag2_0)"))))))
+            (is (str/includes? (:sparql (unnamed "count")) "(MAX(?ag_0) AS ?ag2_v0)"))
+            (is (str/includes? (:sparql (unnamed "count_2")) "(MAX(?ag1_0) AS ?ag2_v0)"))))))
     (testing "a custom column takes its name from a passed-through column"
       (let [counts  {:source-table 100 :aggregation [[:count]] :breakout [[:field 2 nil]]}
             renamed {:source-query counts
@@ -1028,21 +1028,21 @@
                      :fields       [[:expression "count"] [:field "naam" nil] [:field "count" nil]]}]
         (is (str/includes? (:sparql (compile-stage* {:source-query renamed
                                                      :aggregation  [[:max [:field "count" nil]]]}))
-                           "(MAX(?count) AS ?ag1_0)"))
+                           "(MAX(?count) AS ?ag1_v0)"))
         (testing "but not when it comes after the column"
           (is (str/includes? (:sparql (compile-stage* {:source-query (assoc renamed :fields [[:field "naam" nil] [:field "count" nil] [:expression "count"]])
                                                        :aggregation  [[:max [:field "count" nil]]]}))
-                             "(MAX(?ag_0) AS ?ag1_0)")))
+                             "(MAX(?ag_0) AS ?ag1_v0)")))
         (testing "unless the stage does not project it"
           (is (str/includes? (:sparql (compile-stage* {:source-query (dissoc renamed :fields)
                                                        :aggregation  [[:max [:field "count" nil]]]}))
-                             "(MAX(?ag_0) AS ?ag1_0)")))))
+                             "(MAX(?ag_0) AS ?ag1_v0)")))))
     (testing "a stage that only filters passes the source's names through"
       (let [counts   {:source-table 100 :aggregation [[:count]] :breakout [[:field 2 nil]]}
             filtered {:source-query counts :filter [:> [:field "count" nil] 1]}
             {:keys [sparql]} (compile-stage* {:source-query filtered
                                               :aggregation  [[:max [:field "count" nil]]]})]
-        (is (str/includes? sparql "(MAX(?ag_0) AS ?ag1_0)"))))
+        (is (str/includes? sparql "(MAX(?ag_0) AS ?ag1_v0)"))))
     (testing "an [:aggregation N] order term names the derived stage's own variable"
       (let [card {:source-table 100 :aggregation [[:count]] :breakout [[:field 2 nil]]}
             {:keys [sparql]}
@@ -1059,7 +1059,7 @@
                              :filter       [:> [:field "count" nil] 1]})]
         (is (= ["ag1_0"] vars))
         (is (str/includes? sparql "FILTER (?ag_0 > 1)"))
-        (is (str/includes? sparql "(MAX(?ag_0) AS ?ag1_0)"))))))
+        (is (str/includes? sparql "(MAX(?ag_0) AS ?ag1_v0)"))))))
 
 (deftest derived-stage-lib-names-with-join-test
   (with-fixture
