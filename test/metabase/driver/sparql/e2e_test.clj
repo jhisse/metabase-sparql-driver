@@ -299,7 +299,7 @@
                   (lib/aggregate (lib/avg age))
                   (lib/aggregate (lib/min age))
                   (lib/aggregate (lib/max age)))]
-      ;; SPARQL's AVG of integers is an xsd:decimal, read exactly
+      ;; the average of integers is an xsd:decimal, read exactly
       (is (= [[55 27.5M 25 30]] (:rows (tu/run-query q))))))
   (testing "distinct headquarters against the count of companies (three companies, two cities)"
     (let [q (tu/company-query)
@@ -313,6 +313,30 @@
                 (lib/breakout (tu/column q lib/breakoutable-columns "listed"))
                 (lib/aggregate (lib/count)))]
       (is (= #{[false 1] [true 2]} (set (:rows (tu/run-query q))))))))
+
+(deftest ^:integration sum-and-average-skip-missing-values-test
+  (let [q   (tu/city-query)
+        pop (tu/column q "population")]
+    (testing "over the table, a row without the value is skipped"
+      (is (= [[30000 30000M]]
+             (:rows (tu/run-query (-> q (lib/aggregate (lib/sum pop)) (lib/aggregate (lib/avg pop))))))))
+    (testing "a group with no value at all is empty, not 0"
+      (is (= #{["Shelbyville" nil nil] ["Springfield" 30000 30000M]}
+             (set (:rows (tu/run-query (-> q
+                                           (lib/breakout (tu/column q lib/breakoutable-columns tu/rdfs-label))
+                                           (lib/aggregate (lib/sum pop))
+                                           (lib/aggregate (lib/avg pop)))))))))
+    (testing "a query with no rows is empty, not 0"
+      (is (= [[nil nil]]
+             (:rows (tu/run-query (-> q
+                                      (lib/filter (lib/= (tu/column q tu/rdfs-label) "Nowhere"))
+                                      (lib/aggregate (lib/sum pop))
+                                      (lib/aggregate (lib/avg pop))))))))
+    (testing "in a later stage too"
+      (let [q2   (lib/append-stage q)
+            pop2 (tu/column q2 lib/visible-columns "population")]
+        (is (= [[30000 30000M]]
+               (:rows (tu/run-query (-> q2 (lib/aggregate (lib/sum pop2)) (lib/aggregate (lib/avg pop2)))))))))))
 
 (deftest ^:integration string-and-empty-filters-test
   (let [q     (tu/person-query)
