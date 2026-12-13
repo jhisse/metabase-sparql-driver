@@ -1029,13 +1029,14 @@
 
 (defn- grouped-select
   "Render a `SELECT` of `breakout-vars` and `agg-projections` (see
-   [[aggregation->projection]]) over `body`, the content of its WHERE, grouped
-   by the breakouts. The caller appends `ORDER BY` and `LIMIT`.
+   [[aggregation->projection]]) over the rows of `body`, grouped by the
+   breakouts. The caller appends `ORDER BY` and `LIMIT`.
 
    The rows come from a plain sub-SELECT of `body`, grouped outside it.
    Otherwise Virtuoso splits the groups of a FK when an `OPTIONAL` of the same
-   query, the one of a column read through that FK, binds the FK again. A
-   lookup off the grouped FK after the grouping splits them too, on larger data.
+   query, the one of a column read through that FK, binds the FK again. Nothing
+   may read off a grouped FK after the grouping either: on larger data,
+   Virtuoso splits those groups too.
 
    `MIN` and `MAX` skip rows without the value, as SQL does: Oxigraph and Jena
    leave them unbound when one input is unbound. Each column under them (their
