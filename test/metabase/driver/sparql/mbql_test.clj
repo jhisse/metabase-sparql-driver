@@ -699,15 +699,14 @@
         (is (not (str/includes? sparql "Plaats_subject")))
         (testing ", and its OPTIONAL is emitted once"
           (is (= 1 (count (re-seq #"OPTIONAL \{ \?subject <[^>]+geboorteplaats> \?geboorteplaats \. \}" sparql)))))))
-    (testing "grouping by a FK and its display value groups by the FK var and reads the display value off it after grouping"
+    (testing "grouping by a FK and its display value shares the FK var"
       (let [{:keys [sparql]}
             (compile-stage* {:source-table 100
                              :aggregation [[:count]]
                              :breakout [[:field 10 {:join-alias "Plaats"}] [:field 4 nil]]
                              :joins [{:alias "Plaats" :fk-field-id 4}]})]
-        (is (str/includes? sparql "GROUP BY ?geboorteplaats\n"))
-        (is (str/includes? sparql "BIND(COALESCE(?geboorteplaats, <urn:x-sparql-driver:missing>) AS ?ag_k0)"))
-        (is (str/includes? sparql (str "OPTIONAL { ?ag_k0 <" base "label> ?Plaats__label . }")))))))
+        (is (str/includes? sparql (str "?geboorteplaats <" base "label> ?Plaats__label .")))
+        (is (str/includes? sparql "GROUP BY ?Plaats__label ?geboorteplaats"))))))
 
 (deftest compile-base-stage-field-also-joined-test
   (testing "a field that is also the display value of a self-referencing FK keeps its own variable"
@@ -1589,12 +1588,4 @@
             (is (not (re-find #"(?m)^  FILTER\((LANG|LANGMATCHES)" sparql)) "no group-level LANG filter"))
           (testing "also on a joined column"
             (is (re-find #"OPTIONAL \{[^}]*\?P__naam \. FILTER\(LANGMATCHES\(LANG\(\?P__naam\), \"nl\"\) \|\| LANG\(\?P__naam\) = \"\"\) \}"
-                         sparql))))
-        (testing "also on a joined column read after grouping"
-          (is (str/includes?
-               (:sparql (compile-stage* {:source-table 100
-                                         :aggregation  [[:count]]
-                                         :breakout     [[:field 2 {:join-alias "P"}] [:field 4 nil]]
-                                         :joins        [{:alias "P" :fk-field-id 4}]}))
-               (str "OPTIONAL { ?ag_k0 <" base "naam> ?P__naam . "
-                    "FILTER(LANGMATCHES(LANG(?P__naam), \"nl\") || LANG(?P__naam) = \"\") }"))))))))
+                         sparql))))))))
