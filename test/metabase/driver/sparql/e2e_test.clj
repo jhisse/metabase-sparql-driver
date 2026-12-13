@@ -368,8 +368,12 @@
                     (lib/aggregate (lib/min hq-pop))
                     (lib/aggregate (lib/max emp)))]
           (is (= {[nil 2 nil nil] 1 [false 1 30000 45] 1 [true 2 30000 300] 1} (frequencies (:rows (tu/run-query g)))))
+          ;; the group without `listed` ties at 2; sorting by `listed` too puts true first
           (is (= [[true 2 30000 300]]
-                 (:rows (tu/run-query (-> g (lib/order-by (lib/aggregation-ref g 2) :desc) (lib/limit 1))))))))
+                 (:rows (tu/run-query (-> g
+                                          (lib/order-by (lib/aggregation-ref g 0) :desc)
+                                          (lib/order-by (tu/column g lib/orderable-columns "listed") :desc)
+                                          (lib/limit 1))))))))
       (testing "the group without a grouping value keeps its own minimum and maximum"
         (is (= {[30000 45 120] 1 [nil 300 300] 1}
                (frequencies (:rows (tu/run-query
