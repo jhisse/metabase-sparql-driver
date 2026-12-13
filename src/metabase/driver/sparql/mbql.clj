@@ -981,7 +981,7 @@
 (def ^:private missing-node
   "An IRI with no properties, standing in for a missing FK so that a property
    read off it matches nothing."
-  "<urn:x-sparql-driver:missing>")
+  (uri/iri-ref "urn:x-sparql-driver:missing"))
 
 (defn- aggregation->projection
   "Compile one aggregation clause to a SPARQL projection
@@ -1308,9 +1308,10 @@
 
    Aggregation and breakout-only queries project only breakout columns and
    aggregate expressions, with a `GROUP BY` over the breakouts; see
-   [[grouped-select]] for Minimum and Maximum. A joined column grouped next to
-   its own FK, and read nowhere else, is read after grouping instead of by the
-   second OPTIONAL; see [[join-after-grouping]]. Throws when a
+   [[grouped-select]] for Minimum and Maximum. A joined column read straight off
+   its join's FK (not through a hop), grouped next to that FK and read nowhere
+   else, is read after grouping instead of by the second OPTIONAL; see
+   [[join-after-grouping]]. Throws when a
    `:source-field` the stage would follow is not a foreign key, or when a join
    is one [[check-join-condition!]] rejects.
 

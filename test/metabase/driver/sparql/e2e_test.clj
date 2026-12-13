@@ -516,7 +516,7 @@
                           [label-var "C__subject" (str "C__" label-var) (str "C__headquarters__" label-var)])))))
 
 (deftest ^:integration aggregation-over-aggregation-test
-  (testing "the smallest and largest count of companies by headquarters (Springfield 2, Shelbyville 1)"
+  (testing "the smallest and largest count of companies by headquarters (Springfield 2, Shelbyville 1, none 2)"
     (let [q      (tu/company-query)
           counts (-> q
                      (lib/breakout (tu/column q lib/breakoutable-columns "headquarters"))
