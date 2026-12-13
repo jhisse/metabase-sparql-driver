@@ -1589,4 +1589,12 @@
             (is (not (re-find #"(?m)^  FILTER\((LANG|LANGMATCHES)" sparql)) "no group-level LANG filter"))
           (testing "also on a joined column"
             (is (re-find #"OPTIONAL \{[^}]*\?P__naam \. FILTER\(LANGMATCHES\(LANG\(\?P__naam\), \"nl\"\) \|\| LANG\(\?P__naam\) = \"\"\) \}"
-                         sparql))))))))
+                         sparql))))
+        (testing "also on a joined column read after grouping"
+          (is (str/includes?
+               (:sparql (compile-stage* {:source-table 100
+                                         :aggregation  [[:count]]
+                                         :breakout     [[:field 2 {:join-alias "P"}] [:field 4 nil]]
+                                         :joins        [{:alias "P" :fk-field-id 4}]}))
+               (str "OPTIONAL { ?ag_k0 <" base "naam> ?P__naam . "
+                    "FILTER(LANGMATCHES(LANG(?P__naam), \"nl\") || LANG(?P__naam) = \"\") }"))))))))

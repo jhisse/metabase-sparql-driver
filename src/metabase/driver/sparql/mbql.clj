@@ -978,6 +978,11 @@
    rejects it."
   (str xsd-integer "(\"x\")"))
 
+(def ^:private missing-node
+  "An IRI with no properties, standing in for a missing FK so that a property
+   read off it matches nothing."
+  "<urn:x-sparql-driver:missing>")
+
 (defn- aggregation->projection
   "Compile one aggregation clause to a SPARQL projection
    `{:expr \"EXPR\" :var \"<prefix>N\"}`. `token->var`
@@ -1073,9 +1078,9 @@
 
    Virtuoso splits the rows without the FK into several groups when the grouped
    FK also keys an `OPTIONAL` of the same grouped query. Each FK is read through
-   `?<prefix>k<N>`, the FK or, on the group without it, an IRI with no
-   properties: an unbound FK would match every node with the property. Not
-   `sameTerm` against a fresh var: Jena substitutes the FK into it."
+   `?<prefix>k<N>`, the FK or, on the group without it, [[missing-node]]: an
+   unbound FK would match every node with the property. Not `sameTerm` against
+   a fresh var: Jena substitutes the FK into it."
   [grouped result-vars lookups prefix]
   (let [fks    (distinct (map :fk-var lookups))
         fk-key (zipmap fks (map #(str prefix "k" %) (range)))]
@@ -1083,8 +1088,7 @@
          "WHERE {\n"
          "  {\n" grouped "  }\n"
          (str/join (for [fk fks]
-                     (format "  BIND(COALESCE(?%s, %s) AS ?%s)\n"
-                             fk (uri/iri-ref "urn:x-sparql-driver:missing") (fk-key fk))))
+                     (format "  BIND(COALESCE(?%s, %s) AS ?%s)\n" fk missing-node (fk-key fk))))
          (str/join (for [{:keys [fk-var prop target-var guard]} lookups]
                      (str (emit-optional-group (cond-> [(triple-pattern (fk-key fk-var) prop target-var)]
                                                  guard (conj guard)))
@@ -1304,7 +1308,9 @@
 
    Aggregation and breakout-only queries project only breakout columns and
    aggregate expressions, with a `GROUP BY` over the breakouts; see
-   [[grouped-select]] for Minimum and Maximum. Throws when a
+   [[grouped-select]] for Minimum and Maximum. A joined column grouped next to
+   its own FK, and read nowhere else, is read after grouping instead of by the
+   second OPTIONAL; see [[join-after-grouping]]. Throws when a
    `:source-field` the stage would follow is not a foreign key, or when a join
    is one [[check-join-condition!]] rejects.
 
@@ -1532,18 +1538,19 @@
                                  prop (uri/absolute-uri nm naming)
                                  target-var (get pair->target-var k)
                                  inter-var (get alias->intermediate-var alias)
-                                 path (join-path alias)]
+                                 path (join-path alias)
+                                 guard (lang-guard fid target-var)]
                            :when (and prop target-var path)]
                        (cond-> {:line (emit-optional-group
                                        (concat path
                                                (when hop [(triple-pattern inter-var (:prop hop) (:var hop))])
                                                (when-not id?
                                                  (cond-> [(triple-pattern (:var hop inter-var) prop target-var)]
-                                                   (lang-guard fid target-var) (conj (lang-guard fid target-var))))))}
+                                                   guard (conj guard)))))}
                          (not hop) (assoc :lookup {:fk-var     inter-var
                                                    :prop       prop
                                                    :target-var target-var
-                                                   :guard      (lang-guard fid target-var)})))
+                                                   :guard      guard})))
         _ (log/debugf "[mbql] Triples: fields=%d extras=%d join-fk=%d join-targets=%d"
                       (count triples-for-fields) (count triples-for-extras)
                       (count join-fk-triples) (count join-targets))
@@ -1662,10 +1669,10 @@
                          (str/join "\n"))
         query       (str (cond
                            (seq after-grouping)
-                           (join-after-grouping
-                            (grouped-select (remove (set (map (comp :target-var :lookup) after-grouping)) breakout-vars)
-                                            agg-projections where-body agg-prefix)
-                            result-vars (map :lookup after-grouping) agg-prefix)
+                           (let [lookups      (map :lookup after-grouping)
+                                 grouped-vars (remove (set (map :target-var lookups)) breakout-vars)]
+                             (join-after-grouping (grouped-select grouped-vars agg-projections where-body agg-prefix)
+                                                  result-vars lookups agg-prefix))
 
                            agg?
                            (grouped-select breakout-vars agg-projections where-body agg-prefix)
