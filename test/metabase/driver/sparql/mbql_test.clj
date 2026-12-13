@@ -699,14 +699,15 @@
         (is (not (str/includes? sparql "Plaats_subject")))
         (testing ", and its OPTIONAL is emitted once"
           (is (= 1 (count (re-seq #"OPTIONAL \{ \?subject <[^>]+geboorteplaats> \?geboorteplaats \. \}" sparql)))))))
-    (testing "grouping by a FK and its display value shares the FK var"
+    (testing "grouping by a FK and its display value groups by the FK var and reads the display value off it after grouping"
       (let [{:keys [sparql]}
             (compile-stage* {:source-table 100
                              :aggregation [[:count]]
                              :breakout [[:field 10 {:join-alias "Plaats"}] [:field 4 nil]]
                              :joins [{:alias "Plaats" :fk-field-id 4}]})]
-        (is (str/includes? sparql (str "?geboorteplaats <" base "label> ?Plaats__label .")))
-        (is (str/includes? sparql "GROUP BY ?Plaats__label ?geboorteplaats"))))))
+        (is (str/includes? sparql "GROUP BY ?geboorteplaats\n"))
+        (is (str/includes? sparql "BIND(COALESCE(?geboorteplaats, <urn:x-sparql-driver:missing>) AS ?ag_k0)"))
+        (is (str/includes? sparql (str "OPTIONAL { ?ag_k0 <" base "label> ?Plaats__label . }")))))))
 
 (deftest compile-base-stage-field-also-joined-test
   (testing "a field that is also the display value of a self-referencing FK keeps its own variable"

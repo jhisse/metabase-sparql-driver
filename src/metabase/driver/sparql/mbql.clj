@@ -1065,6 +1065,32 @@
                                           {:expr (str "SAMPLE(?" (inner var) ")") :var var}))
              "\nWHERE {\n" (str/join "  UNION\n" branches) "}\n" group-by)))))
 
+(defn- join-after-grouping
+  "Render a `SELECT` of `result-vars` over `grouped`, a grouped SELECT (see
+   [[grouped-select]]), that reads each of `lookups` off its FK after grouping.
+   A lookup is `{:fk-var :prop :target-var :guard}`, `:guard` being the Default
+   Language `FILTER` or nil. The caller appends `ORDER BY` and `LIMIT`.
+
+   Virtuoso splits the rows without the FK into several groups when the grouped
+   FK also keys an `OPTIONAL` of the same grouped query. Each FK is read through
+   `?<prefix>k<N>`, the FK or, on the group without it, an IRI with no
+   properties: an unbound FK would match every node with the property. Not
+   `sameTerm` against a fresh var: Jena substitutes the FK into it."
+  [grouped result-vars lookups prefix]
+  (let [fks    (distinct (map :fk-var lookups))
+        fk-key (zipmap fks (map #(str prefix "k" %) (range)))]
+    (str "SELECT " (str/join " " (map #(str "?" %) result-vars)) "\n"
+         "WHERE {\n"
+         "  {\n" grouped "  }\n"
+         (str/join (for [fk fks]
+                     (format "  BIND(COALESCE(?%s, %s) AS ?%s)\n"
+                             fk (uri/iri-ref "urn:x-sparql-driver:missing") (fk-key fk))))
+         (str/join (for [{:keys [fk-var prop target-var guard]} lookups]
+                     (str (emit-optional-group (cond-> [(triple-pattern (fk-key fk-var) prop target-var)]
+                                                 guard (conj guard)))
+                          "\n")))
+         "}\n")))
+
 (def ^:private temporal-bucket-exprs
   "SPARQL expression per breakout `:temporal-unit`, as a format string over the
    value's variable (`%1$s`). Truncations rebuild the value from its lexical form,
@@ -1495,26 +1521,32 @@
                               :when path]
                           (emit-optional-group path))
         ;; One triple per joined column. A subject column needs no triple: it IS the
-        ;; intermediate (or hop) var, already bound by the FK triple.
-        join-target-triples (for [[fid alias :as k] joined-keys
-                                  :let [hop (pair->hop k)
-                                        id? (id-field? fid)]
-                                  :when (or hop (not id?))
-                                  :let [nm (:name (field-id->metadata fid))
-                                        prop (uri/absolute-uri nm naming)
-                                        target-var (get pair->target-var k)
-                                        inter-var (get alias->intermediate-var alias)
-                                        path (join-path alias)]
-                                  :when (and prop target-var path)]
-                              (emit-optional-group
-                               (concat path
-                                       (when hop [(triple-pattern inter-var (:prop hop) (:var hop))])
-                                       (when-not id?
-                                         (cond-> [(triple-pattern (:var hop inter-var) prop target-var)]
-                                           (lang-guard fid target-var) (conj (lang-guard fid target-var)))))))
+        ;; intermediate (or hop) var, already bound by the FK triple. A column read
+        ;; straight off the intermediate var also carries its `:lookup` for
+        ;; [[join-after-grouping]].
+        join-targets (for [[fid alias :as k] joined-keys
+                           :let [hop (pair->hop k)
+                                 id? (id-field? fid)]
+                           :when (or hop (not id?))
+                           :let [nm (:name (field-id->metadata fid))
+                                 prop (uri/absolute-uri nm naming)
+                                 target-var (get pair->target-var k)
+                                 inter-var (get alias->intermediate-var alias)
+                                 path (join-path alias)]
+                           :when (and prop target-var path)]
+                       (cond-> {:line (emit-optional-group
+                                       (concat path
+                                               (when hop [(triple-pattern inter-var (:prop hop) (:var hop))])
+                                               (when-not id?
+                                                 (cond-> [(triple-pattern (:var hop inter-var) prop target-var)]
+                                                   (lang-guard fid target-var) (conj (lang-guard fid target-var))))))}
+                         (not hop) (assoc :lookup {:fk-var     inter-var
+                                                   :prop       prop
+                                                   :target-var target-var
+                                                   :guard      (lang-guard fid target-var)})))
         _ (log/debugf "[mbql] Triples: fields=%d extras=%d join-fk=%d join-targets=%d"
                       (count triples-for-fields) (count triples-for-extras)
-                      (count join-fk-triples) (count join-target-triples))
+                      (count join-fk-triples) (count join-targets))
         filters (when filter-clause
                   (or (compile-basic-filter filter-clause field-id->var pair->target-var)
                       []))
@@ -1530,6 +1562,19 @@
                                        aggregations))
         bucketed        (bucket-breakout breakout token->var)
         breakout-vars   (when agg? (:vars bucketed))
+        ;; A joined column grouped next to its own FK, and read by no filter,
+        ;; expression, aggregation or date bucket, is read after grouping.
+        read-vars       (into (set (keys (:aliases bucketed)))
+                              (comp (filter #(and (vector? %) (#{:field :expression} (first %))))
+                                    (keep token->var))
+                              (tree-seq coll? seq [filter-clause expressions aggregations]))
+        after-grouping  (when agg?
+                          (filter (fn [{{:keys [fk-var target-var]} :lookup}]
+                                    (and target-var
+                                         (some #{fk-var} breakout-vars)
+                                         (some #{target-var} breakout-vars)
+                                         (not (read-vars target-var))))
+                                  join-targets))
         ;; Custom-column BINDs. Emitted after the triples that bind the variables
         ;; they reference (direct fields, extras, joined targets) so the values are
         ;; available; placed before filters/GROUP BY/ORDER BY which may use them.
@@ -1606,7 +1651,7 @@
                                  triples-for-fields
                                  triples-for-extras
                                  join-fk-triples
-                                 join-target-triples
+                                 (map :line (remove (set after-grouping) join-targets))
                                  (or (:triples reconciled) [])
                                  subject-binds
                                  expr-bind-lines
@@ -1615,8 +1660,17 @@
                          ;; A join sharing a FK column's var repeats that column's OPTIONAL.
                          distinct
                          (str/join "\n"))
-        query       (str (if agg?
+        query       (str (cond
+                           (seq after-grouping)
+                           (join-after-grouping
+                            (grouped-select (remove (set (map (comp :target-var :lookup) after-grouping)) breakout-vars)
+                                            agg-projections where-body agg-prefix)
+                            result-vars (map :lookup after-grouping) agg-prefix)
+
+                           agg?
                            (grouped-select breakout-vars agg-projections where-body agg-prefix)
+
+                           :else
                            (str "SELECT " (str/join " " (map #(str "?" %) result-vars)) "\n"
                                 "WHERE {\n" where-body "\n}\n"))
                          (when order-clause (str order-clause "\n"))

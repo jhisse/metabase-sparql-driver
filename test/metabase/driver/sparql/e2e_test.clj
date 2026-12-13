@@ -441,6 +441,24 @@
                            ["Bob" (str tu/ex "globex") "Globex"]])
              (frequencies (:rows (tu/run-query q))))))))
 
+(deftest ^:integration group-by-fk-with-display-value-test
+  ;; Hooli and Vandelay have no headquarters and no employees
+  (let [q   (tu/company-query)
+        emp (tu/column q "employees")
+        g   (-> q
+                (lib/breakout (tu/column q lib/breakoutable-columns "headquarters"))
+                (lib/aggregate (lib/count emp)))]
+    (testing "the companies without a headquarters form one group"
+      (is (= {[nil nil 0] 1
+              ["Shelbyville" (str tu/ex "shelbyville") 1] 1
+              ["Springfield" (str tu/ex "springfield") 2] 1}
+             (frequencies (:rows (tu/run-query g))))))
+    (testing "next to a minimum"
+      (is (= {[nil nil 0 nil] 1
+              ["Shelbyville" (str tu/ex "shelbyville") 1 300] 1
+              ["Springfield" (str tu/ex "springfield") 2 45] 1}
+             (frequencies (:rows (tu/run-query (lib/aggregate g (lib/min emp))))))))))
+
 (def ^:private label-var
   "SPARQL variable, and column name, of the rdfs:label column."
   "http___www_w3_org_2000_01_rdf_schema_label")
