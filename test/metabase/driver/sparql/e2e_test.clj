@@ -447,21 +447,24 @@
 
 (deftest ^:integration group-by-fk-with-display-value-test
   ;; Hooli and Vandelay have no headquarters and no employees
-  (let [q   (tu/company-query)
-        emp (tu/column q "employees")
-        g   (-> q
-                (lib/breakout (tu/column q lib/breakoutable-columns "headquarters"))
-                (lib/aggregate (lib/count emp)))]
+  (let [q     (tu/company-query)
+        emp   (tu/column q "employees")
+        g     (-> q
+                  (lib/breakout (tu/column q lib/breakoutable-columns "headquarters"))
+                  (lib/aggregate (lib/count emp)))
+        by-hq {[nil nil 0] 1
+               ["Shelbyville" (str tu/ex "shelbyville") 1] 1
+               ["Springfield" (str tu/ex "springfield") 2] 1}]
     (testing "the companies without a headquarters form one group"
-      (is (= {[nil nil 0] 1
-              ["Shelbyville" (str tu/ex "shelbyville") 1] 1
-              ["Springfield" (str tu/ex "springfield") 2] 1}
-             (frequencies (:rows (tu/run-query g))))))
+      (is (= by-hq (frequencies (:rows (tu/run-query g))))))
     (testing "next to a minimum"
       (is (= {[nil nil 0 nil] 1
               ["Shelbyville" (str tu/ex "shelbyville") 1 300] 1
               ["Springfield" (str tu/ex "springfield") 2 45] 1}
-             (frequencies (:rows (tu/run-query (lib/aggregate g (lib/min emp))))))))))
+             (frequencies (:rows (tu/run-query (lib/aggregate g (lib/min emp))))))))
+    (testing "filtered on its display value"
+      (let [hq-label (via-fk q lib/filterable-columns "headquarters" tu/rdfs-label)]
+        (is (= by-hq (frequencies (:rows (tu/run-query (lib/filter g (lib/!= hq-label "Nowhere")))))))))))
 
 (def ^:private label-var
   "SPARQL variable, and column name, of the rdfs:label column."

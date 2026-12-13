@@ -315,8 +315,13 @@
                   "  {\n"
                   "    SELECT (MIN(?population) AS ?ag_v0)\n"
                   "    WHERE {\n"
+                  "  {\n"
+                  "    SELECT *\n"
+                  "    WHERE {\n"
                   "  ?subject a <https://example.org/City> .\n"
                   "  OPTIONAL { ?subject <https://example.org/population> ?population . }\n"
+                  "    }\n"
+                  "  }\n"
                   "  FILTER(BOUND(?population))\n"
                   "    }\n"
                   "  }\n"
@@ -352,43 +357,24 @@
       (is (str/includes? sparql "FILTER(BOUND(?revenue))")))))
 
 (deftest group-by-fk-with-display-value-test
-  (let [q        (tu/company-query)
-        by-hq    (lib/breakout q (tu/column q lib/breakoutable-columns "headquarters"))
-        hq-label (fn [columns-fn]
-                   (let [hq (:id (tu/column q "headquarters"))]
-                     (first (filter #(and (= tu/rdfs-label (:name %)) (= hq (:fk-field-id %)))
-                                    (columns-fn q)))))
-        sentinel "urn:x-sparql-driver:missing"]
-    (testing "the display value is read after grouping"
-      (is (= (str "SELECT ?City__via__headquarters__http___www_w3_org_2000_01_rdf_schema_label ?headquarters ?ag_0\n"
+  (let [q     (tu/company-query)
+        by-hq (lib/breakout q (tu/column q lib/breakoutable-columns "headquarters"))]
+    (testing "the rows are read in a sub-SELECT and grouped outside it"
+      (is (= (str "SELECT ?City__via__headquarters__http___www_w3_org_2000_01_rdf_schema_label ?headquarters (COUNT(?employees) AS ?ag_0)\n"
                   "WHERE {\n"
                   "  {\n"
-                  "SELECT ?headquarters (COUNT(?employees) AS ?ag_0)\n"
-                  "WHERE {\n"
+                  "    SELECT *\n"
+                  "    WHERE {\n"
                   "  ?subject a <https://example.org/Company> .\n"
                   "  OPTIONAL { ?subject <https://example.org/headquarters> ?headquarters . }\n"
                   "  OPTIONAL { ?subject <https://example.org/employees> ?employees . }\n"
-                  "}\n"
-                  "GROUP BY ?headquarters\n"
+                  "  OPTIONAL { ?subject <https://example.org/headquarters> ?headquarters . ?headquarters <http://www.w3.org/2000/01/rdf-schema#label> ?City__via__headquarters__http___www_w3_org_2000_01_rdf_schema_label . }\n"
+                  "    }\n"
                   "  }\n"
-                  "  BIND(COALESCE(?headquarters, <urn:x-sparql-driver:missing>) AS ?ag_k0)\n"
-                  "  OPTIONAL { ?ag_k0 <http://www.w3.org/2000/01/rdf-schema#label> ?City__via__headquarters__http___www_w3_org_2000_01_rdf_schema_label . }\n"
                   "}\n"
+                  "GROUP BY ?City__via__headquarters__http___www_w3_org_2000_01_rdf_schema_label ?headquarters\n"
                   "ORDER BY ASC(?City__via__headquarters__http___www_w3_org_2000_01_rdf_schema_label) ASC(?headquarters)\n")
-             (->sparql (lib/aggregate by-hq (lib/count (tu/column q "employees")))))))
-    (testing "grouping alone reads it after grouping too"
-      (is (str/includes? (->sparql by-hq)
-                         "BIND(COALESCE(?headquarters, <urn:x-sparql-driver:missing>) AS ?ag_k0)")))
-    (testing "stays inside when the display value is the grouping alone, filtered or aggregated"
-      (doseq [[desc query] {"grouped by it alone" (-> q
-                                                      (lib/breakout (hq-label lib/breakoutable-columns))
-                                                      (lib/aggregate (lib/count)))
-                            "filtered"            (-> by-hq
-                                                      (lib/filter (lib/= (hq-label lib/filterable-columns) "Springfield"))
-                                                      (lib/aggregate (lib/count)))
-                            "aggregated"          (lib/aggregate by-hq (lib/distinct (hq-label lib/visible-columns)))}]
-        (testing desc
-          (is (not (str/includes? (->sparql query) sentinel))))))))
+             (->sparql (lib/aggregate by-hq (lib/count (tu/column q "employees")))))))))
 
 (deftest custom-columns-test
   (let [q      (tu/person-query)
