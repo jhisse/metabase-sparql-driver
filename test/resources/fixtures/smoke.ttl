@@ -8,6 +8,7 @@
 # `nickname` is language-tagged, Alice's in English and Bob's in French, for the
 # equality and Default Language filters.
 # Shelbyville has no `population`, so sums and averages over a missing value are covered.
+# Hooli and Vandelay have only a label, so a grouping by a value they lack (headquarters, listed, foundedOn) has a group of two without it.
 # The ex: namespace is the dataset's graph IRI; bin/smoke-test.sh (SPARQL_TEST_GRAPH,
 # default https://example.org/) seeds these triples into that named graph and the
 # test queries it. Keep this prefix equal to that default.
@@ -55,6 +56,12 @@ ex:initech a ex:Company ;
     ex:revenue 4200000.00 ;
     ex:listed true ;
     ex:headquarters ex:shelbyville .
+
+ex:hooli a ex:Company ;
+    rdfs:label "Hooli" .
+
+ex:vandelay a ex:Company ;
+    rdfs:label "Vandelay" .
 
 # ex:subject is a property whose short name is the synthetic key's, `subject`.
 ex:springfield a ex:City ;
