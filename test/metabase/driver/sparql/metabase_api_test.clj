@@ -110,9 +110,9 @@
 (deftest ^:integration aggregation-through-api-test
   (let [company (get (tables :shacl) "Company")]
     (testing "count"
-      (is (= [[3]] (:rows (run-mbql :shacl {:source-table (:id company) :aggregation [[:count]]})))))
+      (is (= [[5]] (:rows (run-mbql :shacl {:source-table (:id company) :aggregation [[:count]]})))))
     (testing "sum grouped by a boolean"
-      (is (= #{[false 45] [true 420]}
+      (is (= #{[nil nil] [false 45] [true 420]}
              (set (:rows (run-mbql :shacl {:source-table (:id company)
                                            :aggregation  [[:sum (field-ref company "employees")]]
                                            :breakout     [(field-ref company "listed")]}))))))))
@@ -148,19 +148,20 @@
 (deftest ^:integration filter-on-aggregation-over-fk-breakout-test
   (testing "an outer filter on the count resolves to the count, not to the FK column"
     (let [company (get (tables :shacl) "Company")]
-      (is (= [["https://example.org/springfield" 2 "Springfield"]]
-             (:rows (run-mbql :shacl {:source-query {:source-table (:id company)
-                                                     :aggregation  [[:count]]
-                                                     :breakout     [(field-ref company "headquarters")]}
-                                      :filter       [:> [:field "count" {:base-type :type/Integer}] 1]})))))))
+      ;; the two companies without a headquarters form a group of two too
+      (is (= #{["https://example.org/springfield" 2 "Springfield"] [nil 2 nil]}
+             (set (:rows (run-mbql :shacl {:source-query {:source-table (:id company)
+                                                          :aggregation  [[:count]]
+                                                          :breakout     [(field-ref company "headquarters")]}
+                                           :filter       [:> [:field "count" {:base-type :type/Integer}] 1]}))))))))
 
 (deftest ^:integration breakout-without-aggregation-test
   (let [company (get (tables :shacl) "Company")]
-    (testing "a breakout alone returns distinct values (two companies share Springfield)"
-      (is (= 2 (count (:rows (run-mbql :shacl {:source-table (:id company)
+    (testing "a breakout alone returns distinct values (two companies share Springfield, two have none)"
+      (is (= 3 (count (:rows (run-mbql :shacl {:source-table (:id company)
                                                :breakout     [(field-ref company "headquarters")]}))))))
     (testing "a field's filter-value list has no duplicates"
-      (is (= [[false] [true]]
+      (is (= [[nil] [false] [true]]
              (:values (api :get (format "/api/field/%d/values"
                                         (get-in company [:fields "listed" :id])))))))))
 

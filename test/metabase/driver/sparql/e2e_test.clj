@@ -301,18 +301,18 @@
                   (lib/aggregate (lib/max age)))]
       ;; the average of integers is an xsd:decimal, read exactly
       (is (= [[55 27.5M 25 30]] (:rows (tu/run-query q))))))
-  (testing "distinct headquarters against the count of companies (three companies, two cities)"
+  (testing "distinct headquarters against the count of companies (five companies, two cities)"
     (let [q (tu/company-query)
           q (-> q
                 (lib/aggregate (lib/distinct (tu/column q "headquarters")))
                 (lib/aggregate (lib/count)))]
-      (is (= [[2 3]] (:rows (tu/run-query q))))))
+      (is (= [[2 5]] (:rows (tu/run-query q))))))
   (testing "count of companies by a boolean"
     (let [q (tu/company-query)
           q (-> q
                 (lib/breakout (tu/column q lib/breakoutable-columns "listed"))
                 (lib/aggregate (lib/count)))]
-      (is (= #{[false 1] [true 2]} (set (:rows (tu/run-query q))))))))
+      (is (= #{[nil 2] [false 1] [true 2]} (set (:rows (tu/run-query q))))))))
 
 (deftest ^:integration sum-and-average-skip-missing-values-test
   (let [q   (tu/city-query)
@@ -361,21 +361,21 @@
           hq-pop (via-fk q lib/visible-columns "headquarters" "population")
           emp    (tu/column q "employees")]
       (testing "grouped, next to a count, through a foreign key, sorted and limited"
-        ;; Acme (Springfield) and Initech (Shelbyville, no population) are listed, Globex is not
+        ;; Acme (Springfield) and Initech (Shelbyville, no population) are listed, Globex is not; Hooli and Vandelay are neither
         (let [g (-> q
                     (lib/breakout (tu/column q lib/breakoutable-columns "listed"))
                     (lib/aggregate (lib/count))
                     (lib/aggregate (lib/min hq-pop))
                     (lib/aggregate (lib/max emp)))]
-          (is (= {[false 1 30000 45] 1 [true 2 30000 300] 1} (frequencies (:rows (tu/run-query g)))))
+          (is (= {[nil 2 nil nil] 1 [false 1 30000 45] 1 [true 2 30000 300] 1} (frequencies (:rows (tu/run-query g)))))
           (is (= [[true 2 30000 300]]
-                 (:rows (tu/run-query (-> g (lib/order-by (lib/aggregation-ref g 0) :desc) (lib/limit 1))))))))
+                 (:rows (tu/run-query (-> g (lib/order-by (lib/aggregation-ref g 2) :desc) (lib/limit 1))))))))
       (testing "the group without a grouping value keeps its own minimum and maximum"
         (is (= {[30000 45 120] 1 [nil 300 300] 1}
                (frequencies (:rows (tu/run-query
                                     (min-max (lib/breakout q (via-fk q lib/breakoutable-columns "headquarters" "population")) emp)))))))
       (testing "grouped by a date bucket"
-        (is (= [45 120 300]
+        (is (= [nil 45 120 300]
                (sort (map last (:rows (tu/run-query
                                        (-> q
                                            (lib/breakout (lib/with-temporal-bucket
@@ -433,7 +433,7 @@
           q (-> q
                 (lib/breakout (via-fk q lib/breakoutable-columns "headquarters" tu/rdfs-label))
                 (lib/aggregate (lib/count)))]
-      (is (= #{["Springfield" 2] ["Shelbyville" 1]} (set (:rows (tu/run-query q)))))))
+      (is (= #{[nil 2] ["Springfield" 2] ["Shelbyville" 1]} (set (:rows (tu/run-query q)))))))
   (testing "a FK column comes back with its display value"
     (let [q (tu/person-query)
           q (lib/with-fields q [(tu/column q tu/rdfs-label) (tu/column q "worksFor")])]
