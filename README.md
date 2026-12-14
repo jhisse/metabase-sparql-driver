@@ -411,7 +411,7 @@ The driver re-reads the SHACL on every sync (re-fetching it when it comes from a
 | Two `sh:NodeShape`s with the same `sh:targetClass`         | **Merged** into one table with the columns of both. If both define the same `sh:path`, or both have an `sh:description`, the shape that comes later in the document wins. A shape's place in the document is that of its first `a sh:NodeShape` or `sh:targetClass` statement. |
 | `sh:property [ sh:path P … ]`                              | One **column** on the parent table. `:name` is the short form of `P` (or the full URI for foreign predicates).               |
 | `sh:datatype xsd:string` *(or normalizedString, token, language, anyURI)* | `:base-type :type/Text`. `xsd:anyURI` also gets `:semantic-type :type/URL`.                                |
-| `sh:datatype xsd:integer` *(and the unsigned/long/short/byte/nonNegative/positive variants)* | `:type/Integer`.                                                                          |
+| `sh:datatype xsd:integer` *(and the unsigned/long/short/byte/nonNegative/positive/nonPositive/negative variants)* | `:type/Integer`.                                                                          |
 | `sh:datatype xsd:decimal`                                  | `:type/Decimal`.                                                                                                              |
 | `sh:datatype xsd:float` / `xsd:double`                     | `:type/Float`.                                                                                                                |
 | `sh:datatype xsd:boolean`                                  | `:type/Boolean`.                                                                                                              |

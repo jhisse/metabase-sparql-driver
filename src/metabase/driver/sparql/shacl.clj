@@ -58,6 +58,8 @@
    "unsignedByte"       :type/Integer
    "nonNegativeInteger" :type/Integer
    "positiveInteger"    :type/Integer
+   "nonPositiveInteger" :type/Integer
+   "negativeInteger"    :type/Integer
    "decimal"            :type/Decimal
    "float"              :type/Float
    "double"             :type/Float
