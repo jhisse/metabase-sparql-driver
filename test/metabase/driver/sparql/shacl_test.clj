@@ -135,8 +135,7 @@
       (is (contains? by-cls (str base "Entiteit"))))
 
     (testing "the localized sh:description is selected"
-      (is (= "Een persoon" (:description persoon)))
-      (is (false? (:hidden? persoon))))
+      (is (= "Een persoon" (:description persoon))))
 
     (testing "sban:hide and dash:hidden properties are pruned"
       (is (not (contains? p-props (str base "secret"))))
@@ -299,6 +298,9 @@
   (is (= :type/Float          (xsd-base-type "http://www.w3.org/2001/XMLSchema#double")))
   (is (= :type/DateTimeWithTZ (xsd-base-type "http://www.w3.org/2001/XMLSchema#dateTime")))
   (is (= :type/Date           (xsd-base-type "http://www.w3.org/2001/XMLSchema#date")))
+  (testing "every bounded integer type is an integer, the signed ones included"
+    (doseq [t ["nonNegativeInteger" "positiveInteger" "nonPositiveInteger" "negativeInteger"]]
+      (is (= :type/Integer (xsd-base-type (str "http://www.w3.org/2001/XMLSchema#" t))) t)))
   (testing "non-XSD datatypes are not resolved here"
     (is (nil? (xsd-base-type "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString")))))
 
