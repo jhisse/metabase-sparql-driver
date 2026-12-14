@@ -135,8 +135,7 @@
       (is (contains? by-cls (str base "Entiteit"))))
 
     (testing "the localized sh:description is selected"
-      (is (= "Een persoon" (:description persoon)))
-      (is (false? (:hidden? persoon))))
+      (is (= "Een persoon" (:description persoon))))
 
     (testing "sban:hide and dash:hidden properties are pruned"
       (is (not (contains? p-props (str base "secret"))))

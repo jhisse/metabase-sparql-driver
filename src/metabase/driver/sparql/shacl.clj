@@ -462,7 +462,6 @@
        (group-by :class-uri)
        (map (fn [[class-uri ss]]
               {:class-uri   class-uri
-               :hidden?     (boolean (some :hidden? ss))
                :description (last (keep :description ss))
                :properties  (->> ss
                                  (mapcat :properties)
@@ -475,7 +474,6 @@
   "Walk parsed `triples` and return a sequence of shape descriptors. Each is
 
        {:class-uri \"…\"
-        :hidden? false
         :description \"…\" or nil
         :properties ({:property-uri \"…\"
                       :base-type :type/Text
