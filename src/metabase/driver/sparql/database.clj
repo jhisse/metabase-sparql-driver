@@ -49,7 +49,7 @@
    SPARQL and to avoid collisions with shortened property URIs whose local name is
    `id` (a very common case once Default Graph stripping is in effect)."
   []
-  {:name uri/key-column
+  {:name (uri/key-column)
    :database-type "uri"
    :base-type :type/Text
    :pk? true
@@ -340,7 +340,7 @@
        :fk-column-name  (uri/shorten-field-name prop-uri naming)
        :pk-table-name   (uri/shorten-uri fk-class naming)
        :pk-table-schema nil
-       :pk-column-name  uri/key-column})))
+       :pk-column-name  (uri/key-column)})))
 
 (defn- describe-database-shacl
   "Return one table per class targeted by the shapes of the SHACL document of
