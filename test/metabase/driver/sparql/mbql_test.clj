@@ -1112,20 +1112,67 @@
 
 (deftest compile-derived-stage-remap-test
   (with-fixture
-    (testing "an outer-stage remap reads the label through a fresh var tested with sameTerm"
-      ;; A plain OPTIONAL off ?geboorteplaats would bind it, when a row has no FK,
-      ;; to every node carrying a label.
-      (let [{:keys [sparql]}
-            (compile-stage* {:source-query {:source-table 100
-                                            :fields       [[:field 1 nil] [:field 4 nil]]}
-                             :fields       [[:field "geboorteplaats" nil]
-                                            [:field 10 {:join-alias "Plaats"}]]
-                             :joins        [{:alias     "Plaats"
-                                             :condition [:= [:field "geboorteplaats" nil]
-                                                         [:field 1 {:join-alias "Plaats"}]]}]})]
-        (is (str/includes? sparql
-                           (str "OPTIONAL { ?geboorteplaats_node <" base "label> ?Plaats__label . "
-                                "FILTER(sameTerm(?geboorteplaats_node, ?geboorteplaats)) }")))))))
+    (let [join  {:alias     "Plaats"
+                 :condition [:= [:field "geboorteplaats" nil] [:field 1 {:join-alias "Plaats"}]]}
+          bind  "BIND(COALESCE(?geboorteplaats, <urn:x-sparql-driver:missing>) AS ?geboorteplaats_node)"
+          label (str "OPTIONAL { ?geboorteplaats_node <" base "label> ?Plaats__label . }")]
+      (testing "an outer-stage remap reads the label off a node bound to the FK, or to an IRI no data has"
+        ;; A plain OPTIONAL off ?geboorteplaats would bind it, when a row has no FK,
+        ;; to every node carrying a label.
+        (let [{:keys [sparql]}
+              (compile-stage* {:source-query {:source-table 100
+                                              :fields       [[:field 1 nil] [:field 4 nil]]}
+                               :fields       [[:field "geboorteplaats" nil]
+                                              [:field 10 {:join-alias "Plaats"}]]
+                               :joins        [join]})]
+          (is (str/includes? sparql (str bind "\n  " label)))))
+      (testing "two columns read off the same FK bind its node once"
+        (let [{:keys [sparql]}
+              (compile-stage* {:source-query {:source-table 100
+                                              :fields       [[:field 1 nil] [:field 4 nil]]}
+                               :fields       [[:field "geboorteplaats" nil]
+                                              [:field 10 {:join-alias "Plaats"}]
+                                              [:field 2 {:join-alias "Plaats"}]]
+                               :joins        [join]})]
+          (is (= 1 (count (re-seq #"AS \?geboorteplaats_node\)" sparql))))))
+      (testing "and from a custom column of the stage"
+        (let [{:keys [sparql]}
+              (compile-stage* {:source-query {:source-table 100
+                                              :fields       [[:field 1 nil] [:field 4 nil]]}
+                               :expressions  {"geboorteplaats_node" [:upper [:field "geboorteplaats" nil]]}
+                               :fields       [[:field "geboorteplaats" nil]
+                                              [:field 10 {:join-alias "Plaats"}]
+                                              [:expression "geboorteplaats_node"]]
+                               :joins        [join]})]
+          (is (str/includes? sparql "AS ?geboorteplaats_node2)"))
+          (is (str/includes? sparql "AS ?geboorteplaats_node)"))))
+      (testing "the node is named apart from a column the source already has"
+        (let [{:keys [sparql]}
+              (compile-stage* {:source-query {:native "SELECT ?geboorteplaats ?geboorteplaats_node WHERE { ?s ?p ?geboorteplaats . OPTIONAL { ?s ?q ?geboorteplaats_node } }"}
+                               :source-metadata [{:name "geboorteplaats"} {:name "geboorteplaats_node"}]
+                               :fields       [[:field "geboorteplaats" nil]
+                                              [:field "geboorteplaats_node" nil]
+                                              [:field 10 {:join-alias "Plaats"}]]
+                               :joins        [join]})]
+          (is (str/includes? sparql "AS ?geboorteplaats_node2)"))
+          (is (str/includes? sparql (str "?geboorteplaats_node2 <" base "label> ?Plaats__label ."))))))))
+
+(deftest derived-stage-node-apart-from-joined-columns-test
+  (with-redefs-fn {#'mbql/field-id->metadata (fn [id] (get (assoc fixture-fields 14 {:name "x_node"}) id))
+                   #'mbql/table-id->class-uri (constantly (str base "Persoon"))
+                   #'mbql/database-naming-context (constantly {:default-graph base :prefixes []})
+                   #'mbql/database-default-language (constantly "")}
+    (fn []
+      (testing "the node of FK ?P__x is named apart from the joined column P__x_node"
+        (let [{:keys [sparql]}
+              (compile-derived-stage*
+               {:source-query    {:native "SELECT ?P__x WHERE { ?s ?p ?P__x }"}
+                :source-metadata [{:name "P__x"}]
+                :joins           [{:alias "P" :condition [:= [:field "P__x" nil] [:field 1 {:join-alias "P"}]]}]
+                :fields          [[:field "P__x" nil] [:field 14 {:join-alias "P"}]]}
+               nil)]
+          (is (str/includes? sparql "AS ?P__x_node2)"))
+          (is (str/includes? sparql (str "?P__x_node2 <" base "x_node> ?P__x_node ."))))))))
 
 (deftest compile-stage-join-condition-test
   (with-fixture
@@ -1496,9 +1543,9 @@
     (fn []
       (let [card {:source-table 100 :fields [[:field 1 nil] [:field 4 nil]]}
             join {:alias "Plaats" :condition [:= [:field "geboorteplaats" nil] [:field 1 {:join-alias "Plaats"}]]}
-            hop  (str "?geboorteplaats_node <" base "provincie> ?Plaats__provincie_subject . "
-                      "?Plaats__provincie_subject <" base "label> ?Plaats__provincie__label . "
-                      "FILTER(sameTerm(?geboorteplaats_node, ?geboorteplaats)) }")]
+            hop  (str "OPTIONAL { ?geboorteplaats_node <" base "provincie> ?Plaats__provincie_subject . "
+                      "?Plaats__provincie_subject <" base "label> ?Plaats__provincie__label . }")
+            bind "BIND(COALESCE(?geboorteplaats, <urn:x-sparql-driver:missing>) AS ?geboorteplaats_node)"]
         (testing "a FK column's display value inside a join is read one hop past the joined entity"
           (let [{:keys [sparql vars]} (compile-derived-stage*
                                        {:source-query card
@@ -1517,13 +1564,22 @@
                                         {:id 10 :lib/join-alias "Plaats"}
                                         {:id 10 :lib/join-alias "Plaats" :lib/original-fk-field-id 13}])]
             (is (= ["geboorteplaats" "Plaats__label" "Plaats__provincie__label"] vars))
-            (is (str/includes? sparql hop))))
+            (is (str/includes? sparql hop))
+            (is (str/includes? sparql bind))))
+        (testing "a hop column alone still binds the node it is read off"
+          (let [{:keys [sparql vars]} (compile-derived-stage*
+                                       {:source-query card :joins [join]}
+                                       [{:name "geboorteplaats"}
+                                        {:id 10 :lib/join-alias "Plaats" :lib/original-fk-field-id 13}])]
+            (is (= ["geboorteplaats" "Plaats__provincie__label"] vars))
+            (is (str/includes? sparql (str bind "\n  " hop)))))
         (testing "the FK target's subject is the node the hop reaches"
           (let [{:keys [sparql vars]} (compile-derived-stage*
                                        {:source-query card :joins [join]}
                                        [{:name "geboorteplaats"}
                                         {:id 1 :lib/join-alias "Plaats" :lib/original-fk-field-id 13}])]
             (is (= ["geboorteplaats" "Plaats__provincie_subject"] vars))
+            (is (str/includes? sparql bind))
             (is (str/includes? sparql (str "?geboorteplaats_node <" base "provincie> ?Plaats__provincie_subject .")))))
         (testing "a hop through a field that is not a foreign key fails"
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cannot follow label: it is not a foreign key"
