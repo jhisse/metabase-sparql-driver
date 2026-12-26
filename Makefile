@@ -153,7 +153,7 @@ help:
 	@echo "  make build-full          - Complete build with checks and initialization"
 	@echo "  make clean               - Remove build files"
 	@echo "  make init-metabase       - Initialize the Metabase submodule"
-	@echo "  make check-deps          - Check if dependencies are installed"
+	@echo "  make check-deps          - Check that Git and the Clojure CLI are installed"
 	@echo "  make lint                - Lint code using clj-kondo"
 	@echo "  make format              - Format code using cljfmt"
 	@echo "  make splint              - Run splint static code analysis"

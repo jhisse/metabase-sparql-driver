@@ -1235,7 +1235,8 @@
            (and fid (id-field? fid))
            (update acc :vars conj "subject")
 
-           ;; Unresolvable column (e.g. an expression): project an unbound placeholder
+           ;; Unresolvable column (no expression name and no field the stage can bind,
+           ;; e.g. one without an id): project an unbound placeholder
            ;; so the column count still matches Lib; the value comes back as nil.
            :else
            (update acc :vars conj (str "undefined_" (swap! placeholder inc))))))
@@ -1567,7 +1568,7 @@
                                   distinct
                                   vec))
         ;; Expression columns explicitly projected via :fields (fallback path only;
-        ;; the reconcile path resolves them positionally against Lib's expected-cols).
+        ;; the reconcile path resolves them by expression name, see [[resolve-expected-var]]).
         expr-select-vars (when-not agg?
                            (->> fields
                                 (filter expression-token?)
