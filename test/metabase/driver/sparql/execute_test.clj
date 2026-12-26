@@ -1,13 +1,18 @@
 (ns metabase.driver.sparql.execute-test
   "Unit tests for query execution. The HTTP layer and the metadata provider are
-   stubbed with `with-redefs`, so no network or app DB is touched."
+   stubbed with `with-redefs`, so no app DB is touched; the cancel test talks to
+   a local HTTP server, nothing else to the network."
   (:require [clj-http.client :as http]
+            [clojure.core.async :as async]
             [clojure.string :as str]
             [clojure.test :refer :all]
             [metabase.driver-api.core :as driver-api]
             [metabase.driver.settings :as driver.settings]
             [metabase.driver.sparql.execute :as execute])
-  (:import [clojure.lang ExceptionInfo]))
+  (:import [clojure.lang ExceptionInfo]
+           [com.sun.net.httpserver HttpExchange HttpHandler HttpServer]
+           [java.io IOException OutputStream]
+           [java.net InetSocketAddress]))
 
 (def ^:private fake-db
   {:details {:endpoint "http://sparql.invalid/query"}})
@@ -89,6 +94,65 @@
                                      {:native {:query "ASK { }"}} nil
                                      (fn [& _] (is false "respond must not be called on failure")))))]
         (is (= driver-api/qp.error-type.db (:type (ex-data e))))))))
+
+(deftest execute-reducible-query-returns-nil-when-canceled-test
+  (testing "the query gets Metabase's canceled channel and, canceled, returns nil without responding"
+    (with-redefs [driver-api/metadata-provider (constantly ::provider)
+                  driver-api/database          (fn [_] fake-db)
+                  driver-api/canceled-chan     (constantly ::ch)
+                  execute/execute-sparql-query (fn [_ _ options]
+                                                 (is (= ::ch (:canceled-chan options)))
+                                                 [false "Query canceled" :canceled])]
+      (is (nil? (execute/execute-reducible-query
+                 {:native {:query "ASK { }"}} nil
+                 (fn [& _] (is false "respond must not be called on cancel"))))))))
+
+(defn- post-to-slow-endpoint
+  "POST to a local endpoint that answers after 1 s, putting `signal` on the
+   canceled channel 300 ms after the request arrives. Returns the result, how
+   long it took, and whether the endpoint saw the connection closed."
+  [signal]
+  (let [received (promise)
+        closed   (promise)
+        handler  (reify HttpHandler
+                   (handle [_ exchange]
+                     (deliver received true)
+                     (try
+                       (Thread/sleep 1000)
+                       (HttpExchange/.sendResponseHeaders exchange 200 0)
+                       (dotimes [_ 50]
+                         (doto (HttpExchange/.getResponseBody exchange)
+                           (OutputStream/.write (String/.getBytes "{}\n"))
+                           (OutputStream/.flush))
+                         (Thread/sleep 100))
+                       (catch IOException _ (deliver closed true))
+                       (finally (HttpExchange/.close exchange)))))
+        server   (HttpServer/create (InetSocketAddress. "127.0.0.1" 0) 0)
+        ch       (async/promise-chan)]
+    (HttpServer/.createContext server "/" handler)
+    (HttpServer/.start server)
+    (try
+      (future (when (deref received 5000 false) (Thread/sleep 300) (async/>!! ch signal)))
+      (let [start  (System/currentTimeMillis)
+            port   (InetSocketAddress/.getPort (HttpServer/.getAddress server))
+            result (execute/execute-sparql-query (str "http://127.0.0.1:" port "/query") "ASK {}" {:canceled-chan ch})]
+        {:result  result
+         :ms      (- (System/currentTimeMillis) start)
+         :closed? (deref closed 5000 false)})
+      (finally (HttpServer/.stop server 0)))))
+
+(deftest execute-sparql-query-cancel-closes-the-connection-test
+  (testing "a message on :canceled-chan ends a request the endpoint has not answered"
+    (let [{:keys [result ms closed?]} (post-to-slow-endpoint ::cancel)]
+      (is (= [false "Query canceled" :canceled] result))
+      (is (< ms 1000) "returns before the endpoint answers")
+      (is closed? "the endpoint sees the connection closed")))
+  (testing "Metabase's query timeout closes it too, and is reported as a failure"
+    (binding [driver.settings/*query-timeout-ms* 5000]
+      (let [{:keys [result ms closed?]} (post-to-slow-endpoint :metabase.query-processor.setup/timeout)]
+        (is (= [false "Query exceeded the timeout of 5000 ms" :transport] result))
+        (is (< ms 1000))
+        (is closed?)))))
 
 (deftest execute-reducible-query-success-path-still-responds-test
   (testing "a successful query still flows through process-query-results into respond"
