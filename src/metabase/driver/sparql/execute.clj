@@ -3,6 +3,8 @@
    failures so Metabase reports them as query or database errors."
   (:require [metabase.util.log :as log]
             [clj-http.client :as http]
+            [clj-http.conn-mgr :as conn]
+            [clojure.core.async :as async]
             [metabase.util.json :as json]
             [metabase.driver-api.core :as driver-api]
             [metabase.driver.settings :as driver.settings]
@@ -42,6 +44,12 @@
   []
   (min driver.settings/*query-timeout-ms* Integer/MAX_VALUE))
 
+(def ^:private query-timeout-signal
+  "What Metabase puts on the query's canceled channel when its query timeout
+   runs out, rather than the user canceling (`schedule-query-timeout-cancel!`
+   in `metabase.query-processor.setup`)."
+  :metabase.query-processor.setup/timeout)
+
 (defn- ^:private create-http-options
   "Build the clj-http options that POST `query` as a form parameter.
 
@@ -49,8 +57,7 @@
    `:default-graph` (sent as `default-graph-uri`), `:auth` (from
    `[[auth/http-options]]`, merged in) and `:read-timeout-ms` (defaults to
    Metabase's query timeout). The read timeout applies to each read, not to
-   the whole response, and cancelling the query in Metabase does not abort
-   the request.
+   the whole response.
 
    Redirects are not followed: the HTTP client would re-send the credentials
    to the new host, and would turn the POST into a GET without the query."
@@ -152,24 +159,42 @@
    when no answer came back (connection refused, DNS, TLS, or a timeout, after
    which the endpoint may still be running the query).
    `options` is passed to `[[create-http-options]]`. POST keeps queries of any
-   length out of the URL."
-  [endpoint query options]
-  (try
-    (let [start-time (System/currentTimeMillis)
-          http-options (create-http-options query options)
-          response (http/post endpoint http-options)
-          end-time (System/currentTimeMillis)
-          execution-time (- end-time start-time)]
-      (log/debugf "Endpoint: %s" (uri/redact-userinfo endpoint))
-      (log/debugf "Ignore SSL validation: %s" (get options :insecure?))
-      (log/debugf "SPARQL query: %s" query)
-      (log/debugf "SPARQL query execution return status: %s" (:status response))
-      (log/debugf "SPARQL query execution time: %d ms" execution-time)
-      (log/debugf "--------------------------------")
-      (process-response response endpoint))
-    (catch Exception e
-      (log/errorf "Error executing SPARQL query: %s" (Exception/.getMessage e))
-      [false (Exception/.getMessage e) :transport])))
+   length out of the URL. A message on its `:canceled-chan` closes the
+   connection, and the call returns `[false \"Query canceled\" :canceled]`, or a
+   `:transport` failure when the message is Metabase's query timeout."
+  [endpoint query {:keys [canceled-chan] :as options}]
+  (let [signal (atom nil)]
+    (try
+      (let [http-options (create-http-options query options)
+            ;; the manager clj-http would build for this request, kept to close it on a cancel
+            conn-mgr (conn/make-regular-conn-manager http-options)
+            _ (when canceled-chan
+                ;; closing the connection does not stop the query on the endpoint
+                (async/go
+                  (when-let [msg (async/<! canceled-chan)]
+                    (reset! signal msg)
+                    (conn/shutdown-manager conn-mgr))))
+            start-time (System/currentTimeMillis)
+            response (http/post endpoint (assoc http-options :connection-manager conn-mgr))
+            end-time (System/currentTimeMillis)
+            execution-time (- end-time start-time)]
+        (log/debugf "Endpoint: %s" (uri/redact-userinfo endpoint))
+        (log/debugf "Ignore SSL validation: %s" (get options :insecure?))
+        (log/debugf "SPARQL query: %s" query)
+        (log/debugf "SPARQL query execution return status: %s" (:status response))
+        (log/debugf "SPARQL query execution time: %d ms" execution-time)
+        (log/debugf "--------------------------------")
+        (process-response response endpoint))
+      (catch Exception e
+        (let [s @signal]
+          (if (and s (not= query-timeout-signal s))
+            (do (log/info "SPARQL query canceled")
+                [false "Query canceled" :canceled])
+            (let [msg (if s
+                        (format "Query exceeded the timeout of %d ms" (query-timeout-ms))
+                        (Exception/.getMessage e))]
+              (log/errorf "Error executing SPARQL query: %s" msg)
+              [false msg :transport])))))))
 
 (defn execute-reducible-query
   "Run the SPARQL in `native-query`'s `[:native :query]` and pass its columns
@@ -178,7 +203,8 @@
   The endpoint always comes from the database details, never from the query,
   so stored credentials cannot be sent elsewhere. On failure it throws instead
   of returning an empty result: a rejected query (e.g. a SPARQL parse error)
-  as `invalid-query`, endpoint and transport problems as `db`."
+  as `invalid-query`, endpoint and transport problems as `db`. A canceled
+  query returns nil without calling `respond`, as the QP expects."
   [native-query _context respond]
   ;; The query itself is logged at debug level: it holds filter values.
   (log/info "Executing SPARQL query")
@@ -191,10 +217,17 @@
         sparql-query (get-in native-query [:native :query])
         options {:default-graph (:default-graph details)
                  :insecure?     (:use-insecure details)
-                 :auth          (auth/http-options details)}
+                 :auth          (auth/http-options details)
+                 :canceled-chan (driver-api/canceled-chan)}
         [success result kind] (execute-sparql-query endpoint sparql-query options)]
-    (if success
+    (cond
+      success
       (query-processor/process-query-results result respond)
+
+      (= kind :canceled)
+      nil
+
+      :else
       ;; No log/error here: the low-level catch already logged transport
       ;; failures, and the QP logs every thrown exception.
       (throw (ex-info (str "Error executing SPARQL query: " result)
