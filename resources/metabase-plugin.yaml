@@ -15,11 +15,12 @@ driver:
       display-name: Ignore SSL Certificate Errors
       type: boolean
       default: false
+      description: Skip TLS certificate checks. Anyone on the network path can then pose as the endpoint and read the credentials sent to it, so use it only for testing.
     - name: auth-type
       display-name: Authentication
       type: string
       default: none
-      description: 'How to authenticate to the SPARQL endpoint. One of: none, basic (HTTP Basic), bearer (Authorization: Bearer <token>).'
+      description: 'How to authenticate to the SPARQL endpoint. One of: none, basic (HTTP Basic), bearer (Authorization: Bearer <token>). Over an http:// endpoint the credentials travel in clear text.'
     - name: auth-username
       display-name: Username
       description: Username for HTTP Basic authentication.
