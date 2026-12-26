@@ -369,7 +369,7 @@
     (if match
       (shacl-shape->describe-table naming hide-foreign? match)
       (do
-        (log/warnf "[shacl] No shape found for table %s; returning empty fields"
+        (log/warnf "[shacl] No shape found for table %s; returning only the subject key"
                    (:name table))
         {:name (:name table) :schema nil :fields #{(build-pk-field)}}))))
 

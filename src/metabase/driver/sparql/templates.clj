@@ -12,8 +12,8 @@
   "SELECT * WHERE { } LIMIT 1")
 
 (defn connection-test-fallback-query
-  "Return the ASK the connection test used before, for endpoints that reject
-  [[connection-test-query]]."
+  "Return an ASK with an empty pattern, the connection test's fallback for
+  endpoints that reject [[connection-test-query]]."
   []
   "ASK { }")
 
@@ -27,7 +27,7 @@
 (defn sparql-1-1-values-version-query
   "Return a SELECT that yields a version string from a VALUES block.
 
-  The fallback when the BIND probe fails: VALUES is also SPARQL 1.1 only."
+  The second version probe, run alongside the BIND one: VALUES is also SPARQL 1.1 only."
   []
   "SELECT ?version WHERE { VALUES (?version) { (\"SPARQL 1.1\") } }")
 

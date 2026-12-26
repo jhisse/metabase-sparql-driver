@@ -11,12 +11,12 @@
        is given)
      - date ranges → the string literal `\"start/end\"`
      - sequential collections → comma-separated SPARQL terms (only valid inside
-       `IN(...)` / `VALUES`; template authors must wrap accordingly)
+       `IN(...)`; template authors must wrap accordingly)
      - `[[ … ]]` clauses → dropped when one of their parameters has no value;
        anywhere else a `{{…}}` without a value stays as written, which keeps a
        commented-out tag (`# … {{x}}`) intact
-     - a text or date tag written right inside quotes (`'{{x}}'`) → an error,
-       since its term would close them"
+     - a tag written right inside quotes (`'{{x}}'`) whose term contains a quote,
+       as text and date terms do → an error, since the term would close them"
   (:require
    [clojure.string :as str]
    [metabase.driver-api.core :as driver-api]
@@ -134,8 +134,9 @@
   "Return `query` with the `{{tag}}` placeholders in the native SPARQL of stage
    `stage-number` replaced by their parameter values, and `[[ … ]]` clauses
    dropped when one of their parameters has no value. Any other tag without a
-   value stays as written, with a logged warning. Throws when a tag with a value
-   is written inside quotes."
+   value stays as written, with a logged warning. Throws when a tag is written
+   right inside quotes and its rendered value contains a quote (text and date
+   values do)."
   [_driver query stage-number]
   (let [stage           (lib/query-stage query stage-number)
         param->value    (params.values/stage->params-map query stage)

@@ -120,9 +120,8 @@
   "Turn the HTTP `response` of `endpoint` into `[true body]` with the decoded
    JSON, or into `[false message kind]`.
 
-   `kind` is `:db` for an endpoint problem (auth failure, redirect, 5xx, or a
-   200 whose body is not JSON) and `:query` for any other status, taken as the
-   endpoint rejecting the query (e.g. a 400 parse error). The error body is
+   `kind` is `:db` for a redirect or a 200 whose body is not JSON; any other
+   status is classified by [[status->error-kind]]. The error body is
    truncated to [[max-error-body-chars]]."
   [response endpoint]
   (let [status (:status response)]
