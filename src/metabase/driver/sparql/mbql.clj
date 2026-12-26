@@ -998,14 +998,21 @@
    value, cast to `xsd:decimal` because Virtuoso divides integers as integers.
    A group with no value at all gets [[no-value]] and stays empty.
 
-   `:min` and `:max` also return their variable as `:bound-var`, which
-   [[grouped-select]] uses."
+   `:min` and `:max` compare the values of an `rdf:langString` field by their
+   text, as SPARQL defines no order between language tags: engines disagree on
+   them, and Virtuoso leaves one of the two empty. They also return their
+   variable as `:bound-var`, which [[grouped-select]] uses."
   [agg index token->var count-all? prefix]
   (let [agg     (unwrap-aggregation agg)
         op      (when (sequential? agg) (first agg))
         out     (str prefix index)
         arg     (aggregation-arg-token agg)
         arg-var (when arg (token->var arg))
+        ;; only a SHACL sync marks the column, and only a column read by field id:
+        ;; under the other strategies, or by name in a later stage, tagged values
+        ;; keep the engine's order
+        cmp     (when (#{:min :max} op)
+                  (if (lang-string-field? (field-token->id arg)) (format "STR(?%s)" arg-var) (str "?" arg-var)))
         _       (when (and arg (not arg-var) (#{:count :distinct :sum :avg :min :max} op))
                   (throw (ex-info (str "The SPARQL driver cannot aggregate " (column-label arg) ": it is not a column of this query.")
                                   {:type driver-api/qp.error-type.unsupported-feature :token arg})))
@@ -1020,8 +1027,8 @@
                   :avg      (when arg-var
                               (format "IF(COUNT(?%1$s) > 0, SUM(COALESCE(?%1$s, 0)) / %2$s(COUNT(?%1$s)), %3$s)"
                                       arg-var xsd-decimal no-value))
-                  :min      (when arg-var (format "MIN(?%s)" arg-var))
-                  :max      (when arg-var (format "MAX(?%s)" arg-var))
+                  :min      (when arg-var (format "MIN(%s)" cmp))
+                  :max      (when arg-var (format "MAX(%s)" cmp))
                   nil)]
     (when-not expr
       (throw (ex-info (format "The SPARQL driver does not support the %s aggregation." (some-> op name))

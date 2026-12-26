@@ -116,6 +116,10 @@
              (f [:min [:field "amount" nil]] 0 (constantly "amount"))))
       (is (= {:expr "COUNT(DISTINCT ?amount)" :var "ag_0"}
              (f [:distinct [:field "amount" nil]] 0 (constantly "amount")))))
+    (testing "min/max of an rdf:langString column compare the text"
+      (with-redefs [mbql/field-id->metadata {7 {:name "naam" :database-type "langString"}}]
+        (is (= {:expr "MAX(STR(?naam))" :var "ag_0" :bound-var "naam"}
+               (f [:max [:field 7 nil]] 0 (constantly "naam"))))))
     (testing "an :aggregation-options wrapper is transparent"
       (is (= {:expr "COUNT(*)" :var "ag_0"}
              (f [:aggregation-options [:count] {:name "c"}] 0 (constantly nil) true))))
