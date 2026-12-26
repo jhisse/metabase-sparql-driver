@@ -1566,6 +1566,31 @@
             (is (= ["geboorteplaats" "Plaats__label" "Plaats__provincie__label"] vars))
             (is (str/includes? sparql hop))
             (is (str/includes? sparql bind))))
+        (testing "a display value Lib lists without its FK, after the field itself, is the hop's"
+          (let [{:keys [vars]} (compile-derived-stage*
+                                {:source-query card
+                                 :joins  [join]
+                                 :fields [[:field "geboorteplaats" nil]
+                                          [:field 10 {:join-alias "Plaats"}]
+                                          [:field 10 {:join-alias "Plaats" :source-field 13}]]}
+                                [{:name "geboorteplaats"}
+                                 {:id 10 :lib/join-alias "Plaats"}
+                                 {:id 10 :lib/join-alias "Plaats"}])]
+            (is (= ["geboorteplaats" "Plaats__label" "Plaats__provincie__label"] vars))))
+        (testing "a column of an implicit join, which Lib marks by its FK alone, is read off that FK"
+          (let [implicit {:alias       "Plaats__via__geboorteplaats"
+                          :fk-field-id 4
+                          :condition   [:= [:field "geboorteplaats" nil]
+                                        [:field 1 {:join-alias "Plaats__via__geboorteplaats"}]]}
+                {:keys [sparql vars]} (compile-derived-stage*
+                                       {:source-query card
+                                        :joins  [implicit]
+                                        :fields [[:field "geboorteplaats" nil]
+                                                 [:field 10 {:join-alias "Plaats__via__geboorteplaats" :source-field 4}]]}
+                                       [{:name "geboorteplaats"} {:id 10 :fk-field-id 4}])]
+            (is (= ["geboorteplaats" "Plaats__via__geboorteplaats__label"] vars))
+            (is (str/includes? sparql (str "OPTIONAL { ?geboorteplaats_node <" base
+                                           "label> ?Plaats__via__geboorteplaats__label . }")))))
         (testing "a hop column alone still binds the node it is read off"
           (let [{:keys [sparql vars]} (compile-derived-stage*
                                        {:source-query card :joins [join]}

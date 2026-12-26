@@ -539,6 +539,28 @@
                          ["Vandelay" nil nil nil]])
            (column-values (tu/run-query q) [label-var "headquarters" (str "H__" label-var) "H__population"])))))
 
+(deftest ^:integration stage-on-a-join-reads-display-values-through-its-fks-test
+  (let [q (lib/append-stage (left-join-company (tu/person-query)))]
+    (testing "the display value of a joined FK, which the QP adds on the later stage"
+      (is (= (frequencies [["Alice" "Springfield"] ["Bob" "Springfield"]])
+             (column-values (tu/run-query q) [label-var (str "City__via__headquarters__" label-var)]))))
+    (testing "a column picked through a joined FK"
+      (let [pop (first (filter #(and (= "population" (:name %)) (:fk-field-id %)) (lib/visible-columns q)))]
+        (is (= (frequencies [["Alice" 30000] ["Bob" 30000]])
+               (column-values (tu/run-query (lib/with-fields q [(tu/column q tu/rdfs-label) pop]))
+                              [label-var "City__via__C__headquarters__population"]))))))
+  (testing "a self-join on a stage keeps the joined label apart from its FK's display value"
+    (let [q      (tu/person-query)
+          q      (lib/append-stage (lib/with-fields q [(tu/column q tu/rdfs-label) (tu/column q "knows")]))
+          people (tu/person-query)
+          q      (lib/join q (-> (lib/join-clause (lib.metadata/table people (lib/primary-source-table-id people))
+                                                  [(lib/= (tu/column q lib/visible-columns "knows")
+                                                          (lib/with-join-alias (tu/column people "subject") "P"))])
+                                 (lib/with-join-alias "P")
+                                 (lib/with-join-fields :all)))]
+      (is (= (frequencies [["Alice" "Bob" nil] ["Bob" nil nil]])
+             (column-values (tu/run-query q) [label-var (str "P__" label-var) (str "P__knows__" label-var)]))))))
+
 (deftest ^:integration aggregation-over-aggregation-test
   (testing "the smallest and largest count of companies by headquarters (Springfield 2, Shelbyville 1, none 2)"
     (let [q      (tu/company-query)

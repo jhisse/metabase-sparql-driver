@@ -1862,13 +1862,16 @@
         ;; match inner vars by the source's name for the column (`count` → `ag_0`),
         ;; then by desired alias, then by Lib name, before position, since an FK
         ;; remap reorders the sub-SELECT.
+        ;; Lib describes a column of an implicit join by its `:fk-field-id`, without the alias.
+        ;; Each implicit join here follows a FK of the source ([[check-join-condition!]]); the QP adds one per FK.
+        fk-fid->alias (into {} (for [j joins :when (:fk-field-id j)] [(:fk-field-id j) (:alias j)]))
         reconciled    (when (and expected-cols (not agg?))
                         (let [inner-vars  (atom (:vars inner))
                               placeholder (atom 0)]
                           (reduce
                            (fn [acc col]
                              (let [tid   (:id col)
-                                   alias (:lib/join-alias col)
+                                   alias (or (:lib/join-alias col) (fk-fid->alias (:fk-field-id col)))
                                    ;; Lib marks a FK display value inside a join with its FK
                                    sf    (:lib/original-fk-field-id col)
                                    jcol  (when alias (joined-column alias tid sf))
@@ -1879,7 +1882,17 @@
                                  (update acc :vars conj (sanitize-var-name expr-nm))
 
                                  (and jcol (get pair->target-var (:key jcol)))
-                                 (update acc :vars conj (get pair->target-var (:key jcol)))
+                                 (let [v     (get pair->target-var (:key jcol))
+                                       taken (set (:vars acc))
+                                       ;; Lib omits `:lib/original-fk-field-id` when the join also
+                                       ;; lists the field itself: once that field's var is taken,
+                                       ;; this column is the display value listed after it.
+                                       v     (or (when (taken v)
+                                                   (some (fn [{[t a] :key v' :var}]
+                                                           (when (and (= [t a] (:key jcol)) (not (taken v'))) v'))
+                                                         remap-entries))
+                                                 v)]
+                                   (update acc :vars conj v))
 
                                  jcol
                                  (cond-> (update acc :vars conj (:var jcol))
