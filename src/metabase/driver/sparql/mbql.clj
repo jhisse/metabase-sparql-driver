@@ -19,7 +19,8 @@
   "Return `s` as a SPARQL variable name: characters the SPARQL 1.1 `VARNAME`
    production does not allow become `_`, a first character it allows only later
    (a digit, `·`, a combining mark, `‿` or `⁀`) gets a `_` prefix, and a blank
-   result is `v`. Letters outside ASCII are kept, so `имя` and `вес` stay distinct."
+   result is `v`. Letters outside ASCII in the Basic Multilingual Plane are
+   kept, so `имя` and `вес` stay distinct; characters beyond it become `_`."
   [s]
   (let [base (-> (str s)
                  (str/replace #"[^A-Za-z0-9_\u00B7\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0300-\u036F\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u203F-\u2040\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD]" "_")
@@ -293,8 +294,8 @@
 (defn- literal->sparql
   "Render `v` as a SPARQL literal: numbers and booleans bare, anything else as
    a string literal via [[uri/string-literal]]. Throws on nil, which has no
-   literal: a filter against a missing value compiles to [[null-term]]
-   before reaching here."
+   literal: callers handle a missing value first (`=` and `!=` become `BOUND`
+   checks, other comparisons and expression arguments [[null-term]])."
   [v]
   (cond
     (string? v) (uri/string-literal v)
@@ -1432,8 +1433,9 @@
                               :prop (uri/absolute-uri nm naming)
                               :var  (joined-var-name alias (str nm "_subject"))}]))
         ;; Per joined-pair: the SPARQL var that carries the value. The joined entity's
-        ;; own subject column IS the intermediate var (no extra triple needed); every
-        ;; other joined column gets a unique `<alias>__[<hop>__]<field-name>` var.
+        ;; own subject column is `?<alias>_subject`, bound by the FK path or copied
+        ;; from a shared FK var (see `subject-binds`), or the hop var behind a hop;
+        ;; every other joined column gets a unique `<alias>__[<hop>__]<field-name>` var.
         pair->target-var (into {}
                                (for [[fid alias :as k] joined-keys]
                                  [k
@@ -1502,8 +1504,9 @@
                               :let [path (join-path (:alias j))]
                               :when path]
                           (emit-optional-group path))
-        ;; One triple per joined column. A subject column needs no triple: it IS the
-        ;; intermediate (or hop) var, already bound by the FK triple.
+        ;; One triple per joined column, after the hop triple for a column behind a
+        ;; hop. A subject column without a hop needs no triple of its own: the FK
+        ;; path binds it, or `subject-binds` copies it from a shared FK var.
         join-target-triples (for [[fid alias :as k] joined-keys
                                   :let [hop (pair->hop k)
                                         id? (id-field? fid)]
@@ -1908,7 +1911,7 @@
         ;; The map used to resolve the outer stage's own filter/order-by clauses.
         outer-field-id->var (merge field-id->var expected-name->var)
         ;; Custom columns defined on the derived stage, resolved against the inner
-        ;; sub-SELECT's columns (by sanitized name) and any remap vars.
+        ;; sub-SELECT's columns (by name, then by sanitized name) and any remap vars.
         expressions   (:expressions stage)
         expr-bind-lines (compile-expressions expressions outer-field-id->var pair->target-var
                                              (set (concat passthrough-vars

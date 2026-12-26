@@ -286,11 +286,11 @@ Native SPARQL questions can use Metabase's `{{tag}}` template parameters. The dr
 | Boolean — `true`                          | `true` (bare literal)        |
 | Date — `2024-01-15`                       | `"2024-01-15"^^xsd:date` (`xsd:dateTime` when a time is given) |
 | Date range                                | `"2024-01-01/2024-01-31"` (quoted string) |
-| Multi-value — `[A B C]`                   | `"A", "B", "C"` (each value rendered as above) — wrap with `IN(...)` / `VALUES` |
+| Multi-value — `[A B C]`                   | `"A", "B", "C"` (each value rendered as above) — wrap with `IN(...)` |
 | No value, inside `[[ … ]]`                | the whole `[[ … ]]` clause is dropped |
 | No value, anywhere else                   | `{{tag}}` left as written + warning logged (so a tag in a `#` comment is harmless) |
 
-Whitespace inside `{{ tag }}` is tolerated. In a question that has variables, `{{` always starts a tag, so write nested groups with a space: `{ { … } UNION { … } }`. Embedded `"`, `\`, newlines, tabs, and `$` in values are escaped safely; characters that cannot appear inside `<...>` are percent-encoded in IRIs. Never write a tag inside quotes: text and date values bring their own. A text or date tag written right inside quotes (`'{{ name }}'`, `"{{ name }}"`) fails with an error, because its value could close them and rewrite the query; a tag further inside a string (`"Hello {{ name }}"`) is not detected. **Field Filters**, **Referenced Card Queries**, **Referenced Query Snippets**, and **Referenced Tables** are SQL-shaped template tag types and are not rendered to SPARQL — a question that uses one fails with an error naming the unsupported variable type.
+Whitespace inside `{{ tag }}` is tolerated. In a question that has variables, `{{` always starts a tag, so write nested groups with a space: `{ { … } UNION { … } }`. Embedded `"`, `\`, newlines, carriage returns and tabs in values are escaped; characters that cannot appear inside `<...>` are percent-encoded in IRIs. Never write a tag inside quotes: text and date values bring their own. A tag written right inside quotes (`'{{ name }}'`, `"{{ name }}"`) fails with an error when its rendered value contains a quote, as text and date values do, because the value could close them and rewrite the query; a tag further inside a string (`"Hello {{ name }}"`) is not detected. **Field Filters**, **Referenced Card Queries**, **Referenced Query Snippets**, and **Referenced Tables** are SQL-shaped template tag types and are not rendered to SPARQL — a question that uses one fails with an error naming the unsupported variable type.
 
 Example:
 
@@ -407,7 +407,7 @@ The driver re-reads the SHACL on every sync (re-fetching it when it comes from a
 
 | SHACL construct                                            | Metabase result                                                                                                              |
 |:-----------------------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------|
-| `sh:NodeShape` with `sh:targetClass C`                     | One **table**. `:name` is the short form of `C` (under the Default Graph) or the full URI otherwise. A shape with several `sh:targetClass` gives one table per class, each with the shape's columns. |
+| `sh:NodeShape` with `sh:targetClass C`                     | One **table**. `:name` is the short form of `C`: the rest of `C` after the Default Graph, `prefix__local` under a configured Namespace Prefix, or the full URI otherwise. A shape with several `sh:targetClass` gives one table per class, each with the shape's columns. |
 | Two `sh:NodeShape`s with the same `sh:targetClass`         | **Merged** into one table with the columns of both. If both define the same `sh:path`, or both have an `sh:description`, the shape that comes later in the document wins. A shape's place in the document is that of its first `a sh:NodeShape` or `sh:targetClass` statement. |
 | `sh:property [ sh:path P … ]`                              | One **column** on the parent table. `:name` is the short form of `P` (or the full URI for foreign predicates).               |
 | `sh:datatype xsd:string` *(or normalizedString, token, language, anyURI)* | `:base-type :type/Text`. `xsd:anyURI` also gets `:semantic-type :type/URL`.                                |
@@ -583,9 +583,9 @@ The driver compiles a useful subset of Metabase **custom expressions** ("Custom 
 | Conditional | `coalesce`, `case` | `COALESCE`, nested `IF`; `case` conditions accept the same operators as filters |
 | Casts | `float`, `integer`, `text` | `xsd:double`, `xsd:integer` (rounded, like Metabase), `STR` |
 
-> **Note:** Enabling expressions exposes the *entire* expression palette in the UI. Anything outside the subset above (most date/time math, advanced math, window functions) raises a clear **"Unsupported expression function"** error instead of silently producing a wrong query. If you hit one you need, open an issue.
+> **Note:** The expression editor marks functions that need a feature the driver lacks (advanced math such as `sqrt` or `power`, `offset`) as unsupported. Other functions outside the subset above, such as most date/time functions, raise a clear **"Unsupported expression function"** error instead of silently producing a wrong query. If you hit one you need, open an issue.
 
-Each custom column becomes a SPARQL variable named after it, with every character outside `A-Za-z0-9_` replaced by `_`. Two columns that end up with the same variable (for example a `my-col` property and a `my col` custom column) fail with a "Rename the custom column" error.
+Each custom column becomes a SPARQL variable named after it: characters a SPARQL variable name cannot hold (spaces, punctuation, `-`) and characters outside the Basic Multilingual Plane become `_`, a name starting with a digit gets a leading `_`, and other letters outside ASCII are kept. Two columns that end up with the same variable (for example a `my-col` property and a `my col` custom column) fail with a "Rename the custom column" error.
 
 Example — extract a number from a string and treat it numerically:
 

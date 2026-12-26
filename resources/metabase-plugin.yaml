@@ -101,7 +101,7 @@ driver:
       display-name: SHACL Max Document Size (MB)
       type: string
       default: 10
-      description: Reject SHACL documents larger than this size.
+      description: Reject a SHACL document fetched from SHACL URL when it is larger than this size.
       visible-if:
         metadata-sync-strategy: shacl
     - name: schema-config
