@@ -522,6 +522,23 @@
            (column-values (tu/run-query (left-join-company (tu/native-card-query 9)))
                           [label-var "C__subject" (str "C__" label-var) (str "C__headquarters__" label-var)])))))
 
+(deftest ^:integration join-on-top-of-a-stage-keeps-rows-without-the-fk-test
+  ;; Hooli and Vandelay have no headquarters: each comes back once, with no city
+  (let [q    (tu/company-query)
+        q    (lib/append-stage (lib/with-fields q [(tu/column q tu/rdfs-label) (tu/column q "headquarters")]))
+        city (tu/city-query)
+        q    (lib/join q (-> (lib/join-clause (lib.metadata/table city (lib/primary-source-table-id city))
+                                              [(lib/= (tu/column q lib/visible-columns "headquarters")
+                                                      (lib/with-join-alias (tu/column city "subject") "H"))])
+                             (lib/with-join-alias "H")
+                             (lib/with-join-fields :all)))]
+    (is (= (frequencies [["Acme Inc" (str tu/ex "springfield") "Springfield" 30000]
+                         ["Globex" (str tu/ex "springfield") "Springfield" 30000]
+                         ["Initech" (str tu/ex "shelbyville") "Shelbyville" nil]
+                         ["Hooli" nil nil nil]
+                         ["Vandelay" nil nil nil]])
+           (column-values (tu/run-query q) [label-var "headquarters" (str "H__" label-var) "H__population"])))))
+
 (deftest ^:integration aggregation-over-aggregation-test
   (testing "the smallest and largest count of companies by headquarters (Springfield 2, Shelbyville 1, none 2)"
     (let [q      (tu/company-query)

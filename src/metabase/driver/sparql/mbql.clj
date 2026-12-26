@@ -604,39 +604,41 @@
   [patterns]
   (str "  OPTIONAL { " (str/join " " patterns) " }"))
 
+(def ^:private missing-node
+  "An IRI no data uses, which [[emit-node-bind]] puts where a row has no FK."
+  "urn:x-sparql-driver:missing")
+
+(defn- emit-node-bind
+  "Render the BIND that copies `fk-var`, a variable bound by a sub-SELECT, into
+   `node-var`, or [[missing-node]] on a row without the FK. An OPTIONAL that
+   reads a property off `?node-var` then matches nothing on that row and keeps
+   it once, without a value; one that read it off the unbound `?fk-var` would
+   bind it to every node with the property."
+  [fk-var node-var]
+  (format "  BIND(COALESCE(?%s, %s) AS ?%s)" fk-var (uri/iri-ref missing-node) node-var))
+
 (defn- emit-remap-optional
-  "Render the OPTIONAL that reads `property` off `fk-var`, a variable bound by a
-   sub-SELECT. `fk-var` is unbound on rows without the FK, and a plain
-   `OPTIONAL { ?fk-var <p> ?t }` (or one guarded by `BOUND(?fk-var)`) would then
-   bind it to every node with `<p>`. Matching a fresh var and testing it with
-   `sameTerm` does not: the test errors on the unbound row, so the row is kept
-   without a value. `sameTerm`, not `=`: Virtuoso evaluates no `=` against the
-   outer var inside the OPTIONAL, which leaves every row without a value."
-  ;; The fresh var scans every `<p>` triple; fine for remaps, revisit
-  ;; if a derived stage ever remaps over a very large property.
-  [fk-var property-uri target-var]
-  (let [node (str fk-var "_node")]
-    (emit-optional-group [(triple-pattern node property-uri target-var)
-                          (format "FILTER(sameTerm(?%s, ?%s))" node fk-var)])))
+  "Render the OPTIONAL that reads `property-uri` off `node-var` (see
+   [[emit-node-bind]]) into `target-var`."
+  [node-var property-uri target-var]
+  (emit-optional-group [(triple-pattern node-var property-uri target-var)]))
 
 (defn- emit-hop-optional
-  "Like [[emit-remap-optional]], one hop further: read `hop-uri` off the node
-   `fk-var` names into `mid-var`, then `property-uri` off that node. The fresh
-   var scans every `<hop>` triple, as there."
-  [fk-var hop-uri mid-var property-uri target-var]
-  (let [node (str fk-var "_node")]
-    (emit-optional-group [(triple-pattern node hop-uri mid-var)
-                          (triple-pattern mid-var property-uri target-var)
-                          (format "FILTER(sameTerm(?%s, ?%s))" node fk-var)])))
+  "Like [[emit-remap-optional]], one hop further: read `hop-uri` off `node-var`
+   into `mid-var`, then `property-uri` off that node."
+  [node-var hop-uri mid-var property-uri target-var]
+  (emit-optional-group [(triple-pattern node-var hop-uri mid-var)
+                        (triple-pattern mid-var property-uri target-var)]))
 
 (defn- emit-joined-column
   "Render the pattern that binds `target-var` to field `tid` of the entity
    `fk-var` points at: the entity itself when `tid` is its subject, which is no
-   RDF property, else the [[emit-remap-optional]] that reads `property-uri`."
-  [tid fk-var property-uri target-var]
+   RDF property, else the [[emit-remap-optional]] that reads `property-uri` off
+   `node-var`."
+  [tid fk-var node-var property-uri target-var]
   (if (id-field? tid)
     (format "  BIND(?%s AS ?%s)" fk-var target-var)
-    (emit-remap-optional fk-var property-uri target-var)))
+    (emit-remap-optional node-var property-uri target-var)))
 
 (defn- joined-var-name
   "Build a SPARQL var name for a joined column: `<alias>__<field-name>`,
@@ -1773,7 +1775,8 @@
         ;; Field `tid` of join `alias`, read off the FK the join condition names.
         ;; The display value of a FK column inside an explicit join sits one hop
         ;; further, through `sf`, and is keyed with it; an implicit join's own FK
-        ;; is no hop. Returns `{:key :var :optional}`, or nil.
+        ;; is no hop. Returns `{:key :var :fk-var :node? :render}`, or nil:
+        ;; `render` takes the FK's node var (see `fk->node`) and renders the pattern.
         joined-column (fn [alias tid sf]
                         (let [join   (get alias->join alias)
                               fk-var (some-> join :condition condition->fk-ref (inner-var-for-ref inner id->name))
@@ -1792,15 +1795,20 @@
                                       mid     (joined-var-name alias (str hop "_subject"))]
                                   (if (id-field? tid)
                                     ;; the FK target's subject is the hop's node
-                                    {:key [tid alias sf] :var mid :optional (emit-remap-optional fk-var hop-uri mid)}
+                                    {:key [tid alias sf] :var mid :fk-var fk-var :node? true
+                                     :render #(emit-remap-optional % hop-uri mid)}
                                     (let [rvar (joined-var-name alias (str hop "__" nm))]
-                                      {:key      [tid alias sf]
-                                       :var      rvar
-                                       :optional (emit-hop-optional fk-var hop-uri mid prop rvar)})))
+                                      {:key    [tid alias sf]
+                                       :var    rvar
+                                       :fk-var fk-var
+                                       :node?  true
+                                       :render #(emit-hop-optional % hop-uri mid prop rvar)})))
                                 (let [rvar (joined-var-name alias nm)]
-                                  {:key      [tid alias]
-                                   :var      rvar
-                                   :optional (emit-joined-column tid fk-var prop rvar)}))))))
+                                  {:key    [tid alias]
+                                   :var    rvar
+                                   :fk-var fk-var
+                                   :node?  (not (id-field? tid))
+                                   :render #(emit-joined-column tid fk-var % prop rvar)}))))))
         remap-entries (for [tok   (:fields stage)
                             :let  [alias (field-token->join-alias tok)]
                             :when alias
@@ -1876,7 +1884,7 @@
                                  jcol
                                  (cond-> (update acc :vars conj (:var jcol))
                                    (not-any? #{(:var jcol)} (:vars acc))
-                                   (update :optionals conj (:optional jcol)))
+                                   (update :jcols conj jcol))
 
                                  (seq @inner-vars)
                                  (let [unused (set @inner-vars)
@@ -1894,7 +1902,7 @@
 
                                  :else
                                  (update acc :vars conj (str "undefined_" (swap! placeholder inc))))))
-                           {:vars [] :optionals []}
+                           {:vars [] :jcols []}
                            expected-cols)))
         ;; Lib-name → SPARQL-var, so an outer filter/order-by referencing an inner
         ;; column by Lib's name resolves even when the driver's invented var name
@@ -1927,9 +1935,22 @@
                         (compile-order-by order-by outer-field-id->var pair->target-var))
         filters       (when filter-clause
                         (or (compile-basic-filter filter-clause outer-field-id->var pair->target-var) []))
+        ;; Each FK is read off one node var, bound once (SPARQL refuses a second BIND)
+        ;; and named apart from the source's, custom and joined columns; hop,
+        ;; aggregation and bucket vars never end in `_node`.
+        jcols         (concat remap-entries (:jcols reconciled))
+        fk->node      (let [taken (into #{} cat [(:vars inner)
+                                                 (map sanitize-var-name (keys (:expressions stage)))
+                                                 (map :var jcols)])]
+                        (into (array-map)
+                              (for [fk (distinct (keep #(when (:node? %) (:fk-var %)) jcols))
+                                    :let [base (str fk "_node")]]
+                                [fk (first (remove taken (cons base (map #(str base %) (iterate inc 2)))))])))
+        render        (fn [jcol] ((:render jcol) (fk->node (:fk-var jcol))))
         body          (str/join "\n" (concat [(str "  {\n" (:sparql inner) "\n  }")]
-                                             (map :optional remap-entries)
-                                             (:optionals reconciled)
+                                             (for [[fk node] fk->node] (emit-node-bind fk node))
+                                             (map render remap-entries)
+                                             (map render (:jcols reconciled))
                                              expr-bind-lines
                                              (:binds bucketed)
                                              filters))
