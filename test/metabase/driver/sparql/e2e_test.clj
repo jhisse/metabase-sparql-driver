@@ -93,6 +93,13 @@
       (is (= [["Alice"]] (rows (lib/!= nickname "Bobby")))
           "is not also excludes the tagged match"))))
 
+(deftest ^:integration min-and-max-of-language-tagged-literals-test
+  (testing "min and max compare the text of values tagged in different languages"
+    (let [q        (tu/person-query)
+          nickname (tu/column q "nickname")]
+      (is (= [["Ally" "Bobby"]]
+             (:rows (tu/run-query (-> q (lib/aggregate (lib/min nickname)) (lib/aggregate (lib/max nickname))))))))))
+
 (deftest ^:integration default-language-keeps-rows-without-that-language-test
   (testing "with Default Language en, Bob (only a @fr nickname) keeps his row, nickname empty"
     (with-redefs [mbql/database-default-language (constantly "en")]
