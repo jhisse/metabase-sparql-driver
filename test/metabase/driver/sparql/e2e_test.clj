@@ -477,6 +477,42 @@
   "SPARQL variable, and column name, of the rdfs:label column."
   "http___www_w3_org_2000_01_rdf_schema_label")
 
+(deftest ^:integration date-buckets-group-rows-without-the-date-test
+  (let [by-unit (fn [q col unit]
+                  (:rows (tu/run-query (-> q
+                                           (lib/breakout (lib/with-temporal-bucket col unit))
+                                           (lib/aggregate (lib/count))))))]
+    (testing "the two companies without a founding date form an empty group"
+      (let [q       (tu/company-query)
+            founded (tu/column q lib/breakoutable-columns "foundedOn")]
+        (doseq [[unit groups] {:year            {"1990-01-01" 1 "2005-01-01" 1 "2012-01-01" 1}
+                               :quarter         {"1990-04-01" 1 "2005-07-01" 1 "2012-01-01" 1}
+                               :month           {"1990-05-01" 1 "2005-09-01" 1 "2012-01-01" 1}
+                               :day             {"1990-05-01" 1 "2005-09-15" 1 "2012-01-20" 1}
+                               :quarter-of-year {2 1, 3 1, 1 1}
+                               :month-of-year   {5 1, 9 1, 1 1}
+                               :day-of-month    {1 1, 15 1, 20 1}}]
+          (testing unit
+            (is (= (frequencies (assoc groups nil 2))
+                   (frequencies (by-unit q founded unit))))))))
+    (testing "Bob knows nobody, so he has no `updated` through `knows`"
+      (let [q       (tu/person-query)
+            person  (lib.metadata/table q (lib/primary-source-table-id q))
+            q       (lib/join q (-> (lib/join-clause person
+                                                     [(lib/= (tu/column q "knows")
+                                                             (lib/with-join-alias (tu/column q "subject") "K"))])
+                                    (lib/with-join-alias "K")
+                                    (lib/with-join-fields :all)))
+            updated (first (filter #(and (= "updated" (:name %)) (= "K" (lib/current-join-alias %)))
+                                   (lib/breakoutable-columns q)))]
+        (doseq [[unit bucket] {:hour           "2023-12-31T23:00:00"
+                               :minute         "2023-12-31T23:00:00"
+                               :hour-of-day    23
+                               :minute-of-hour 0}]
+          (testing unit
+            (is (= {[nil 1] 1 [bucket 1] 1}
+                   (frequencies (by-unit q updated unit))))))))))
+
 (defn- column-values
   "Return how many times each row of `result` occurs, each row cut down to the
   columns named `col-names`."

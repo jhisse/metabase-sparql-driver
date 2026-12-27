@@ -976,7 +976,7 @@
       (default-name->var (:breakout stage) (:aggregation stage) vars prefix))))
 
 (def ^:private no-value
-  "A cast that is always invalid, so the projection it feeds stays unbound in
+  "A cast that is always invalid, so the variable it feeds stays unbound in
    every engine. `COALESCE()` with no argument would be shorter, but RDF4J
    rejects it."
   (str xsd-integer "(\"x\")"))
@@ -1108,7 +1108,9 @@
    a `:temporal-unit` groups by a new `?<var>_<unit>` bound to its bucket (see
    [[temporal-bucket-exprs]]). Throws for a token that resolves to no variable,
    which would otherwise drop the grouping, and for a unit SPARQL cannot compute
-   (week, day-of-week, …) rather than grouping by the raw value.
+   (week, day-of-week, …) rather than grouping by the raw value. A row without
+   the date gets [[no-value]], so its bucket stays empty: over an unbound value,
+   Virtuoso builds dates such as 0000-01-01 and fails the query on `MONTH()`.
 
    Returns `{:vars […] :binds [\"  BIND(…)\" …] :token->var f :aliases {raw bucket}}`,
    where `f` resolves a breakout token (e.g. in `:order-by`) to its bucket var and
@@ -1130,7 +1132,8 @@
                                                       {:type  driver-api/qp.error-type.unsupported-feature
                                                        :clause tok})))
                              v    (str raw "_" (sanitize-var-name (name unit)))]
-                         {:tok tok :var v :bind (format "  BIND(%s AS ?%s)" (format expr raw) v)})))
+                         {:tok tok :var v :bind (format "  BIND(IF(BOUND(?%s), %s, %s) AS ?%s)"
+                                                        raw (format expr raw) no-value v)})))
         by-key     (into {} (map (juxt (comp bucket-key :tok) :var)) buckets)]
     {:vars       (vec (distinct (map :var buckets)))
      :binds      (vec (distinct (keep :bind buckets)))
