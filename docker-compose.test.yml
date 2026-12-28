@@ -11,8 +11,8 @@
 services:
   oxigraph:
     profiles: ["oxigraph"]
-    # Pin the tag for reproducibility; never use `latest`.
-    image: ghcr.io/oxigraph/oxigraph:0.5.13
+    # Oxigraph's own image, pinned by tag and digest.
+    image: ghcr.io/oxigraph/oxigraph:0.5.14@sha256:85b1102114e7d6d234fe893adad291c6dfa2fb0967fe95c4761bf9d54b430f19
     command: ["serve", "--bind", "0.0.0.0:7878"]
     ports:
       - "127.0.0.1:7878:7878"
@@ -21,7 +21,7 @@ services:
     profiles: ["fuseki"]
     # Apache Jena publishes no image; this community one tracks Jena releases.
     # Pinned by tag and digest, so a re-pushed tag cannot change what CI runs.
-    image: secoresearch/fuseki:6.2.0@sha256:74833bbf3967f41f5f98ddd6b861abf1a426705056da3bbdb516b8a703342aa9
+    image: secoresearch/fuseki:6.4.0@sha256:7bc1b2a10e2e4dd3c32519964dc514b8e3f0b98840c7e38d3891abaaab7c696e
     # The image's own command (`docker image inspect`: its Cmd, run from
     # /jena-fuseki) plus an in-memory dataset at /smoke with SPARQL Update and a
     # read-write Graph Store; recheck it on every image bump. The image also

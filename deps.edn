@@ -4,8 +4,8 @@
         ;; Turtle parser for the optional SHACL metadata-sync strategy.
         org.eclipse.rdf4j/rdf4j-rio-turtle {:mvn/version "6.1.0"}
         ;; rdf4j's Jackson 3, pinned to a release without known CVEs.
-        tools.jackson.core/jackson-core {:mvn/version "3.2.3"}
-        tools.jackson.core/jackson-databind {:mvn/version "3.2.3"}}
+        tools.jackson.core/jackson-core {:mvn/version "3.3.1"}
+        tools.jackson.core/jackson-databind {:mvn/version "3.3.1"}}
 
  :mvn/repos
  {"metabase-maven-downloads" {:url "https://s3.amazonaws.com/metabase-maven-downloads"}
@@ -15,7 +15,7 @@
  :aliases
  {:dev
   {:extra-deps
-   {clj-kondo/clj-kondo {:mvn/version "2026.10.26"}
+   {clj-kondo/clj-kondo {:mvn/version "2026.12.07"}
     dev.weavejester/cljfmt {:mvn/version "0.16.6"}}}
   
   :lint
@@ -24,8 +24,8 @@
   :format
   {:main-opts ["-m" "cljfmt.main" "fix"]}
   
-  :splint {:extra-deps {io.github.noahtheduke/splint {:mvn/version "1.25.0"}
-                                org.clojure/clojure {:mvn/version "1.12.7"}}
+  :splint {:extra-deps {io.github.noahtheduke/splint {:mvn/version "1.26.0"}
+                                org.clojure/clojure {:mvn/version "1.12.8"}}
                    :main-opts ["-m" "noahtheduke.splint"]}
   
   :test
