@@ -662,7 +662,7 @@
                              :breakout     [tok]
                              :order-by     [[:asc tok]]})]
         (is (= ["geboorte_datum_month" "ag_0"] vars))
-        (is (str/includes? sparql "BIND(STRDT(CONCAT(SUBSTR(STR(?geboorte_datum),1,7),\"-01\")"))
+        (is (str/includes? sparql "BIND(IF(BOUND(?geboorte_datum), STRDT(CONCAT(SUBSTR(STR(?geboorte_datum),1,7),\"-01\")"))
         (is (str/includes? sparql "GROUP BY ?geboorte_datum_month"))
         (is (str/includes? sparql "ORDER BY ASC(?geboorte_datum_month)"))))
     (testing "every supported unit compiles to valid SPARQL"
